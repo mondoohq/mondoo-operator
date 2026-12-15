@@ -601,8 +601,16 @@ var (
 		"//policy.api.mondoo.app/policies/mondoo-kubernetes-best-practices",
 		"//policy.api.mondoo.app/policies/mondoo-kubernetes-security",
 	}
+	// Nodes are scored by the platform's default policies for a Linux host,
+	// which include the cryptography policy.
 	defaultK8sNodePolicyMrns = []string{
+		"//policy.api.mondoo.app/policies/mondoo-crypto-policy",
 		"//policy.api.mondoo.app/policies/mondoo-kubernetes-security",
+		"//policy.api.mondoo.app/policies/mondoo-linux-security",
+	}
+	// A k3d node is not scored by the Kubernetes security policy.
+	defaultK3dNodePolicyMrns = []string{
+		"//policy.api.mondoo.app/policies/mondoo-crypto-policy",
 		"//policy.api.mondoo.app/policies/mondoo-linux-security",
 	}
 	defaultOsPolicyMrns = []string{
@@ -670,10 +678,12 @@ func (s *AuditConfigBaseSuite) AssetsNotUnscored(assets []assets.AssetWithScore)
 			expectedPolicies := defaultK8sNodePolicyMrns
 			if strings.Contains(asset.Platform.Name, "k8s") {
 				expectedPolicies = defaultK8sPolicyMrns
-			} else if strings.Contains(asset.Name, "pause") || strings.Contains(asset.Name, "busybox") || strings.Contains(asset.Name, "k3d") || asset.Platform.Runtime == "docker-image" {
+			} else if strings.Contains(asset.Name, "pause") || strings.Contains(asset.Name, "busybox") || asset.Platform.Runtime == "docker-image" {
 				expectedPolicies = defaultOsPolicyMrns
+			} else if strings.Contains(asset.Name, "k3d") {
+				expectedPolicies = defaultK3dNodePolicyMrns
 			}
-			s.ElementsMatchf(expectedPolicies, scoredPolicies, "Scored policies for asset %s should be the default k8s policies", asset.Name)
+			s.ElementsMatchf(expectedPolicies, scoredPolicies, "Scored policies for asset %s should be the default policies for its kind", asset.Name)
 		}
 	}
 }
