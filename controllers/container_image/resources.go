@@ -6,6 +6,7 @@ package container_image
 import (
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 	"time"
 
@@ -66,6 +67,9 @@ func CronJob(image, integrationMrn, clusterUid, privateRegistrySecretName string
 	envVars = append(envVars, corev1.EnvVar{Name: constants.MondooParallelismEnv, Value: constants.DefaultMondooParallelism})
 	envVars = append(envVars, corev1.EnvVar{Name: "MONDOO_TMP_DIR", Value: "/tmp"})
 	envVars = append(envVars, corev1.EnvVar{Name: "GOMEMLIMIT", Value: gcLimit})
+	if limit, ok := imageSizeLimit(containerResources); ok {
+		envVars = append(envVars, corev1.EnvVar{Name: imageSizeLimitEnv, Value: limit})
+	}
 	envVars = append(envVars, corev1.EnvVar{Name: "MONDOO_MAX_PROVIDER_CONNECTIONS", Value: defaultMaxProviderConnections})
 
 	// Add proxy environment variables from MondooOperatorConfig only if SkipProxyForCnspec is false
@@ -377,6 +381,25 @@ func WIFServiceAccount(m *v1alpha2.MondooAuditConfig) *corev1.ServiceAccount {
 	}
 
 	return sa
+}
+
+// imageSizeLimitEnv tells the scanner the largest image filesystem it may
+// extract, in bytes. An image over the limit is reported as too large and the
+// scan goes on with the next one.
+const imageSizeLimitEnv = "MONDOO_IMAGE_SIZE_LIMIT"
+
+// imageSizeLimit derives the scanner's image size limit from the container's
+// ephemeral-storage limit. The scanner extracts one image at a time into /tmp,
+// an emptyDir that counts against that limit. Exceeding it gets the pod
+// evicted, which ends the scan of every remaining image without a useful log.
+// 10% is left for everything else the pod writes. It reports false when the
+// container has no ephemeral-storage limit.
+func imageSizeLimit(resources corev1.ResourceRequirements) (string, bool) {
+	storage, ok := resources.Limits[corev1.ResourceEphemeralStorage]
+	if !ok || storage.Value() <= 0 {
+		return "", false
+	}
+	return strconv.FormatInt(storage.Value()/10*9, 10), true
 }
 
 // validateContainerRegistryWIF validates the container registry WIF configuration

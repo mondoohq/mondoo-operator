@@ -320,6 +320,42 @@ func TestCronJob_HasMondooTmpDir(t *testing.T) {
 	assert.Equal(t, "/tmp", envMap["MONDOO_TMP_DIR"])
 }
 
+func TestCronJob_ImageSizeLimit(t *testing.T) {
+	cfg := v1alpha2.MondooOperatorConfig{}
+	envOf := func(m *v1alpha2.MondooAuditConfig) map[string]string {
+		cj := CronJob("test-image:latest", "", testClusterUID, "", m, cfg)
+		return envToMap(cj.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Env)
+	}
+
+	t.Run("default resources", func(t *testing.T) {
+		// 90% of the default 5Gi ephemeral-storage limit
+		assert.Equal(t, "4831838208", envOf(testAuditConfig())["MONDOO_IMAGE_SIZE_LIMIT"])
+	})
+
+	t.Run("custom ephemeral-storage limit", func(t *testing.T) {
+		m := testAuditConfig()
+		m.Spec.Containers.Resources = corev1.ResourceRequirements{
+			Limits: corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse("10Gi")},
+		}
+		assert.Equal(t, "9663676416", envOf(m)["MONDOO_IMAGE_SIZE_LIMIT"])
+	})
+
+	t.Run("no ephemeral-storage limit", func(t *testing.T) {
+		m := testAuditConfig()
+		m.Spec.Containers.Resources = corev1.ResourceRequirements{
+			Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
+		}
+		_, ok := envOf(m)["MONDOO_IMAGE_SIZE_LIMIT"]
+		assert.False(t, ok, "without a storage limit there is nothing to protect")
+	})
+
+	t.Run("user env wins", func(t *testing.T) {
+		m := testAuditConfig()
+		m.Spec.Containers.Env = []corev1.EnvVar{{Name: "MONDOO_IMAGE_SIZE_LIMIT", Value: "123"}}
+		assert.Equal(t, "123", envOf(m)["MONDOO_IMAGE_SIZE_LIMIT"])
+	})
+}
+
 func TestInventory_WithContainerProxy(t *testing.T) {
 	auditConfig := v1alpha2.MondooAuditConfig{
 		ObjectMeta: metav1.ObjectMeta{Name: "mondoo-client"},
