@@ -5,6 +5,8 @@ package integration
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -186,7 +188,7 @@ func (s *AuditConfigBaseSuite) testMondooAuditConfigKubernetesResources(auditCon
 
 	// The number of assets from upstream is limited by paganiation.
 	// In case we have more than 100 workloads, we need to call this mutlple times, with different page numbers.
-	assets := s.waitForScoredAssets("Kubernetes resources")
+	assets := s.waitForScoredAssets("Kubernetes resources", workloadNames)
 	zap.S().Info("number of assets from upstream: ", len(assets))
 
 	// TODO: the cluster name is non-deterministic currently so we cannot test for it
@@ -326,7 +328,7 @@ func (s *AuditConfigBaseSuite) testMondooAuditConfigContainers(auditConfig mondo
 	// Verify the container images have been sent upstream and have scores.
 	// The number of assets from upstream is limited by paganiation.
 	// In case we have more than 100 workloads, we need to call this mutlple times, with different page numbers.
-	assets := s.waitForScoredAssets("container images")
+	assets := s.waitForScoredAssets("container images", containerImages)
 
 	assetNames := utils.AssetNames(assets)
 	s.Subset(assetNames, containerImages, "Container images were not sent upstream.")
@@ -466,8 +468,8 @@ func (s *AuditConfigBaseSuite) testMondooAuditConfigNodesCronjobs(auditConfig mo
 			return false, nil
 		}
 		for _, asset := range nodeAssets {
-			if asset.Grade == "U" || asset.Grade == "" {
-				zap.S().Infof("Asset %s not yet scored, retrying...", asset.Name)
+			if reason := assetNotFullyScored(asset); reason != "" {
+				zap.S().Infof("Asset %s is %s, retrying...", asset.Name, reason)
 				return false, nil
 			}
 		}
@@ -533,7 +535,7 @@ func (s *AuditConfigBaseSuite) testMondooAuditConfigResourceWatcher(auditConfig 
 	// Poll for assets to appear upstream and be scored. The resource watcher needs time
 	// to detect the change, debounce, scan, and upload results. Scoring is also asynchronous,
 	// so we poll until assets are both present and scored.
-	scoredAssets := s.waitForScoredAssets("resource watcher")
+	scoredAssets := s.waitForScoredAssets("resource watcher", nil)
 
 	s.AssetsNotUnscored(scoredAssets)
 
@@ -621,11 +623,62 @@ func isScorableAsset(asset assets.AssetWithScore) bool {
 	return true
 }
 
-// waitForScoredAssets lists the assets of the space until every scorable asset has a
-// score, and returns the final list. Scoring happens asynchronously upstream after the
-// scan results are uploaded, so a single list right after the scan Job completes races
-// it. "what" names the scan for log and failure messages.
-func (s *AuditConfigBaseSuite) waitForScoredAssets(what string) []assets.AssetWithScore {
+// requiredPolicyMrns returns the default policies that must score an asset.
+func requiredPolicyMrns(asset assets.AssetWithScore) []string {
+	if strings.Contains(asset.Platform.Name, "k8s") {
+		return defaultK8sPolicyMrns
+	}
+	if strings.Contains(asset.Name, "pause") || strings.Contains(asset.Name, "busybox") || strings.Contains(asset.Name, "k3d") || asset.Platform.Runtime == "docker-image" {
+		return defaultOsPolicyMrns
+	}
+	return defaultK8sNodePolicyMrns
+}
+
+// scoredPolicyMrns returns the MRNs of the policies that scored an asset.
+func scoredPolicyMrns(asset assets.AssetWithScore) []string {
+	scored := []string{}
+	for _, p := range asset.PolicyScores {
+		if p.Grade != "U" {
+			scored = append(scored, p.Mrn)
+		}
+	}
+	return scored
+}
+
+// missingPolicyMrns returns the required policies that have not scored an asset yet.
+func missingPolicyMrns(asset assets.AssetWithScore) []string {
+	scored := scoredPolicyMrns(asset)
+	missing := []string{}
+	for _, mrn := range requiredPolicyMrns(asset) {
+		if !slices.Contains(scored, mrn) {
+			missing = append(missing, mrn)
+		}
+	}
+	return missing
+}
+
+// assetNotFullyScored reports why a scorable asset is not done being scored upstream, or ""
+// when it is. Upstream fills in an asset's grade and its policy scores separately, so an
+// asset can carry a grade while its policy scores are still pending.
+func assetNotFullyScored(asset assets.AssetWithScore) string {
+	if !isScorableAsset(asset) {
+		return ""
+	}
+	if asset.Grade == "U" || asset.Grade == "" {
+		return "not scored yet"
+	}
+	if missing := missingPolicyMrns(asset); len(missing) > 0 {
+		return fmt.Sprintf("not scored by %v yet", missing)
+	}
+	return ""
+}
+
+// waitForScoredAssets lists the assets of the space until every name in expectedNames is
+// present and every scorable asset is scored by its required policies, and returns the
+// final list. Uploading and scoring happen asynchronously upstream after the scan Job
+// completes, so a single list right after it races both. "what" names the scan for log
+// and failure messages.
+func (s *AuditConfigBaseSuite) waitForScoredAssets(what string, expectedNames []string) []assets.AssetWithScore {
 	zap.S().Infof("Waiting for the %s scan results to appear and be scored upstream.", what)
 	var scoredAssets []assets.AssetWithScore
 	err := s.testCluster.K8sHelper.ExecuteWithRetries(func() (bool, error) {
@@ -639,9 +692,16 @@ func (s *AuditConfigBaseSuite) waitForScoredAssets(what string) []assets.AssetWi
 			zap.S().Info("No assets found upstream yet, retrying...")
 			return false, nil
 		}
+		names := utils.AssetNames(scoredAssets)
+		for _, name := range expectedNames {
+			if !slices.Contains(names, name) {
+				zap.S().Infof("Found %d assets upstream but %s is not there yet, retrying...", len(scoredAssets), name)
+				return false, nil
+			}
+		}
 		for _, asset := range scoredAssets {
-			if isScorableAsset(asset) && (asset.Grade == "U" || asset.Grade == "") {
-				zap.S().Infof("Found %d assets upstream but %s is not scored yet, retrying...", len(scoredAssets), asset.Name)
+			if reason := assetNotFullyScored(asset); reason != "" {
+				zap.S().Infof("Found %d assets upstream but %q is %s, retrying...", len(scoredAssets), asset.Name, reason)
 				return false, nil
 			}
 		}
@@ -652,28 +712,26 @@ func (s *AuditConfigBaseSuite) waitForScoredAssets(what string) []assets.AssetWi
 	return scoredAssets
 }
 
+// AssetsNotUnscored checks that every scorable asset has a grade and is scored by its
+// required default policies. Other policies that the platform enables by default for new
+// spaces may score the asset as well; they are logged, not treated as failures.
 func (s *AuditConfigBaseSuite) AssetsNotUnscored(assets []assets.AssetWithScore) {
 	for _, asset := range assets {
-		if isScorableAsset(asset) {
-			if asset.Grade == "U" || asset.Grade == "" {
-				zap.S().Infof("Asset %s has no score", asset.Name)
-			}
-			s.NotEqualf("U", asset.Grade, "Asset %s should not be unscored", asset.Name)
+		if !isScorableAsset(asset) {
+			continue
+		}
+		if asset.Grade == "U" || asset.Grade == "" {
+			zap.S().Infof("Asset %s has no score", asset.Name)
+		}
+		s.NotEqualf("U", asset.Grade, "Asset %s should not be unscored", asset.Name)
 
-			// Check which were the scored policies
-			scoredPolicies := []string{}
-			for _, p := range asset.PolicyScores {
-				if p.Grade != "U" {
-					scoredPolicies = append(scoredPolicies, p.Mrn)
-				}
+		scored := scoredPolicyMrns(asset)
+		required := requiredPolicyMrns(asset)
+		s.Emptyf(missingPolicyMrns(asset), "Asset %s should be scored by the default policies %v, scored by %v", asset.Name, required, scored)
+		for _, mrn := range scored {
+			if !slices.Contains(required, mrn) {
+				zap.S().Infof("Asset %s is also scored by %s", asset.Name, mrn)
 			}
-			expectedPolicies := defaultK8sNodePolicyMrns
-			if strings.Contains(asset.Platform.Name, "k8s") {
-				expectedPolicies = defaultK8sPolicyMrns
-			} else if strings.Contains(asset.Name, "pause") || strings.Contains(asset.Name, "busybox") || strings.Contains(asset.Name, "k3d") || asset.Platform.Runtime == "docker-image" {
-				expectedPolicies = defaultOsPolicyMrns
-			}
-			s.ElementsMatchf(expectedPolicies, scoredPolicies, "Scored policies for asset %s should be the default k8s policies", asset.Name)
 		}
 	}
 }
