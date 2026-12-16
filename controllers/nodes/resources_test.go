@@ -955,3 +955,65 @@ func testMondooAuditConfig() *v1alpha2.MondooAuditConfig {
 		},
 	}
 }
+
+// A node scan Pod from an operator release that passed --inventory-template keeps reading
+// the "inventory" key until it is replaced, so that key has to stay a Go template while
+// Pods of this release read the placeholder form from their own key.
+func TestConfigMap_KeepsLegacyTemplateForRunningPods(t *testing.T) {
+	auditConfig := v1alpha2.MondooAuditConfig{ObjectMeta: metav1.ObjectMeta{Name: "mondoo-client"}}
+
+	cm, err := ConfigMap("", testClusterUID, auditConfig)
+	require.NoError(t, err)
+	require.Len(t, cm.Data, 2)
+
+	legacy := cm.Data["inventory"]
+	var legacyInv inventory.Inventory
+	require.NoError(t, yaml.Unmarshal([]byte(legacy), &legacyInv))
+	assert.Equal(t, `{{ getenv "NODE_NAME" }}`, legacyInv.Spec.Assets[0].Name)
+	assert.Equal(t,
+		fmt.Sprintf(`{{ printf "//platformid.api.mondoo.app/runtime/k8s/uid/%%s/node/%%s" "%s" (getenv "NODE_NAME")}}`, testClusterUID),
+		legacyInv.Spec.Assets[0].Connections[0].PlatformId)
+	assert.NotContains(t, legacy, nodeInventoryNodeNamePlaceholder)
+
+	current := cm.Data[nodeInventoryConfigMapKey]
+	assert.NotContains(t, current, "{{")
+	assert.Contains(t, current, nodeInventoryNodeNamePlaceholder)
+
+	// Apart from how the node name is filled in, both forms describe the same asset.
+	normalize := func(inv string) string {
+		var parsed inventory.Inventory
+		require.NoError(t, yaml.Unmarshal([]byte(inv), &parsed))
+		parsed.Spec.Assets[0].Name = ""
+		parsed.Spec.Assets[0].Connections[0].PlatformId = ""
+		out, err := yaml.Marshal(&parsed)
+		require.NoError(t, err)
+		return string(out)
+	}
+	assert.Equal(t, normalize(legacy), normalize(current))
+}
+
+func TestNodeScanPods_MountPlaceholderInventory(t *testing.T) {
+	auditConfig := v1alpha2.MondooAuditConfig{ObjectMeta: metav1.ObjectMeta{Name: "mondoo-client"}}
+	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1"}}
+
+	cronJob := CronJob("cnspec", constants.BusyBoxImage, node, &auditConfig, false, v1alpha2.MondooOperatorConfig{})
+	daemonSet := DaemonSet(auditConfig, false, "cnspec", constants.BusyBoxImage, v1alpha2.MondooOperatorConfig{}, nil)
+
+	for name, spec := range map[string]corev1.PodSpec{
+		"cronjob":   cronJob.Spec.JobTemplate.Spec.Template.Spec,
+		"daemonset": daemonSet.Spec.Template.Spec,
+	} {
+		var items []corev1.KeyToPath
+		for _, v := range spec.Volumes {
+			if v.Name != "config" {
+				continue
+			}
+			for _, src := range v.Projected.Sources {
+				if src.ConfigMap != nil {
+					items = src.ConfigMap.Items
+				}
+			}
+		}
+		assert.Equal(t, []corev1.KeyToPath{{Key: nodeInventoryConfigMapKey, Path: "mondoo/inventory_template.yml"}}, items, name)
+	}
+}

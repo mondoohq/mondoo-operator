@@ -44,6 +44,17 @@ const (
 	nodeInventoryTemplatePath        = "/etc/opt/mondoo/inventory_template.yml"
 	nodeInventoryRenderedPath        = "/tmp/mondoo-node-inventory.yml"
 	nodeInventoryNodeNamePlaceholder = "__MONDOO_NODE_NAME__"
+
+	// nodeInventoryConfigMapKey holds the inventory with the node name placeholder, which
+	// the render-node-inventory init container turns into the inventory file of its node.
+	nodeInventoryConfigMapKey = "inventory-file-template"
+	// legacyNodeInventoryConfigMapKey holds the same inventory as a cnspec Go template.
+	// Node scan Pods created by an operator release that passed --inventory-template mount
+	// this key, and cnspec serve reads it again before every scan. It has to keep its
+	// template form while such Pods are still running, during an operator upgrade or a
+	// slow DaemonSet rollout; otherwise they report an asset named after the placeholder.
+	// TODO: drop this key once releases that mounted it are out of support.
+	legacyNodeInventoryConfigMapKey  = "inventory"
 	renderNodeInventoryContainerName = "render-node-inventory"
 )
 
@@ -175,7 +186,7 @@ func CronJob(image, renderImage string, node corev1.Node, m *v1alpha2.MondooAudi
 												{
 													ConfigMap: &corev1.ConfigMapProjection{
 														LocalObjectReference: corev1.LocalObjectReference{Name: ConfigMapName(m.Name)},
-														Items:                []corev1.KeyToPath{{Key: "inventory", Path: "mondoo/inventory_template.yml"}},
+														Items:                []corev1.KeyToPath{{Key: nodeInventoryConfigMapKey, Path: "mondoo/inventory_template.yml"}},
 													},
 												},
 												{
@@ -314,7 +325,7 @@ func DaemonSet(m v1alpha2.MondooAuditConfig, isOpenshift bool, image, renderImag
 										{
 											ConfigMap: &corev1.ConfigMapProjection{
 												LocalObjectReference: corev1.LocalObjectReference{Name: ConfigMapName(m.Name)},
-												Items:                []corev1.KeyToPath{{Key: "inventory", Path: "mondoo/inventory_template.yml"}},
+												Items:                []corev1.KeyToPath{{Key: nodeInventoryConfigMapKey, Path: "mondoo/inventory_template.yml"}},
 											},
 										},
 										{
@@ -374,12 +385,19 @@ func ConfigMap(integrationMRN, clusterUID string, m v1alpha2.MondooAuditConfig) 
 	if err != nil {
 		return nil, err
 	}
+	legacyInv, err := legacyInventoryTemplate(integrationMRN, clusterUID, m)
+	if err != nil {
+		return nil, err
+	}
 	return &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      ConfigMapName(m.Name),
 			Namespace: m.Namespace,
 		},
-		Data: map[string]string{"inventory": inv},
+		Data: map[string]string{
+			nodeInventoryConfigMapKey:       inv,
+			legacyNodeInventoryConfigMapKey: legacyInv,
+		},
 	}, nil
 }
 
@@ -407,7 +425,25 @@ func ConfigMapNameWithNode(prefix, nodeName string) string {
 	return nodeScopedName(prefix, InventoryConfigMapWithNodeBase, nodeName)
 }
 
+// Inventory returns the node scan inventory with nodeInventoryNodeNamePlaceholder where
+// the node name belongs.
 func Inventory(integrationMRN, clusterUID string, m v1alpha2.MondooAuditConfig) (string, error) {
+	return nodeInventory(integrationMRN, clusterUID, m,
+		nodeInventoryNodeNamePlaceholder,
+		fmt.Sprintf("//platformid.api.mondoo.app/runtime/k8s/uid/%s/node/%s", clusterUID, nodeInventoryNodeNamePlaceholder),
+	)
+}
+
+// legacyInventoryTemplate returns the node scan inventory as the cnspec Go template that
+// --inventory-template renders from the NODE_NAME environment variable.
+func legacyInventoryTemplate(integrationMRN, clusterUID string, m v1alpha2.MondooAuditConfig) (string, error) {
+	return nodeInventory(integrationMRN, clusterUID, m,
+		`{{ getenv "NODE_NAME" }}`,
+		fmt.Sprintf(`{{ printf "//platformid.api.mondoo.app/runtime/k8s/uid/%%s/node/%%s" "%s" (getenv "NODE_NAME")}}`, clusterUID),
+	)
+}
+
+func nodeInventory(integrationMRN, clusterUID string, m v1alpha2.MondooAuditConfig, assetName, platformID string) (string, error) {
 	inv := &inventory.Inventory{
 		Metadata: &inventory.ObjectMeta{
 			Name: "mondoo-node-inventory",
@@ -419,12 +455,12 @@ func Inventory(integrationMRN, clusterUID string, m v1alpha2.MondooAuditConfig) 
 			Assets: []*inventory.Asset{
 				{
 					Id:   "host",
-					Name: nodeInventoryNodeNamePlaceholder,
+					Name: assetName,
 					Connections: []*inventory.Config{
 						{
 							Type:       "filesystem",
 							Host:       "/mnt/host",
-							PlatformId: fmt.Sprintf("//platformid.api.mondoo.app/runtime/k8s/uid/%s/node/%s", clusterUID, nodeInventoryNodeNamePlaceholder),
+							PlatformId: platformID,
 						},
 					},
 					Labels: map[string]string{
