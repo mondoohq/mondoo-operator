@@ -6,10 +6,12 @@ package nodes
 import (
 	"crypto/sha256"
 	"fmt"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
@@ -38,16 +40,31 @@ const (
 
 	ignoreQueryAnnotationPrefix = "policies.k8s.mondoo.com/"
 
-	ignoreAnnotationValue = "ignore"
+	ignoreAnnotationValue            = "ignore"
+	nodeInventoryTemplatePath        = "/etc/opt/mondoo/inventory_template.yml"
+	nodeInventoryRenderedPath        = "/tmp/mondoo-node-inventory.yml"
+	nodeInventoryNodeNamePlaceholder = "__MONDOO_NODE_NAME__"
+
+	// nodeInventoryConfigMapKey holds the inventory with the node name placeholder, which
+	// the render-node-inventory init container turns into the inventory file of its node.
+	nodeInventoryConfigMapKey = "inventory-file-template"
+	// legacyNodeInventoryConfigMapKey holds the same inventory as a cnspec Go template.
+	// Node scan Pods created by an operator release that passed --inventory-template mount
+	// this key, and cnspec serve reads it again before every scan. It has to keep its
+	// template form while such Pods are still running, during an operator upgrade or a
+	// slow DaemonSet rollout; otherwise they report an asset named after the placeholder.
+	// TODO: drop this key once releases that mounted it are out of support.
+	legacyNodeInventoryConfigMapKey  = "inventory"
+	renderNodeInventoryContainerName = "render-node-inventory"
 )
 
 // CronJob creates a CronJob for node scanning
-func CronJob(image string, node corev1.Node, m *v1alpha2.MondooAuditConfig, isOpenshift bool, cfg v1alpha2.MondooOperatorConfig) *batchv1.CronJob {
+func CronJob(image, renderImage string, node corev1.Node, m *v1alpha2.MondooAuditConfig, isOpenshift bool, cfg v1alpha2.MondooOperatorConfig) *batchv1.CronJob {
 	ls := NodeScanningLabels(*m)
 	cmd := []string{
 		"cnspec", "scan", "local",
 		"--config", "/etc/opt/mondoo/mondoo.yml",
-		"--inventory-template", "/etc/opt/mondoo/inventory_template.yml",
+		"--inventory-file", nodeInventoryRenderedPath,
 		"--report-type", "none",
 	}
 
@@ -115,6 +132,9 @@ func CronJob(image string, node corev1.Node, m *v1alpha2.MondooAuditConfig, isOp
 							// The node scanning does not use the Kubernetes API at all, therefore the service account token
 							// should not be mounted at all.
 							AutomountServiceAccountToken: ptr.To(false),
+							InitContainers: []corev1.Container{
+								renderNodeInventoryInitContainer(node.Name, renderImage),
+							},
 							Containers: []corev1.Container{
 								{
 									Image:     image,
@@ -166,7 +186,7 @@ func CronJob(image string, node corev1.Node, m *v1alpha2.MondooAuditConfig, isOp
 												{
 													ConfigMap: &corev1.ConfigMapProjection{
 														LocalObjectReference: corev1.LocalObjectReference{Name: ConfigMapName(m.Name)},
-														Items:                []corev1.KeyToPath{{Key: "inventory", Path: "mondoo/inventory_template.yml"}},
+														Items:                []corev1.KeyToPath{{Key: nodeInventoryConfigMapKey, Path: "mondoo/inventory_template.yml"}},
 													},
 												},
 												{
@@ -204,12 +224,12 @@ func CronJob(image string, node corev1.Node, m *v1alpha2.MondooAuditConfig, isOp
 }
 
 // DaemonSet creates a DaemonSet for node scanning
-func DaemonSet(m v1alpha2.MondooAuditConfig, isOpenshift bool, image string, cfg v1alpha2.MondooOperatorConfig, tolerations []corev1.Toleration) *appsv1.DaemonSet {
+func DaemonSet(m v1alpha2.MondooAuditConfig, isOpenshift bool, image, renderImage string, cfg v1alpha2.MondooOperatorConfig, tolerations []corev1.Toleration) *appsv1.DaemonSet {
 	labels := NodeScanningLabels(m)
 	cmd := []string{
 		"cnspec", "serve",
 		"--config", "/etc/opt/mondoo/mondoo.yml",
-		"--inventory-template", "/etc/opt/mondoo/inventory_template.yml",
+		"--inventory-file", nodeInventoryRenderedPath,
 		"--timer", fmt.Sprintf("%d", m.Spec.Nodes.IntervalTimer),
 	}
 	// Add API proxy if configured (respect SkipProxyForCnspec since node scanning uses cnspec)
@@ -252,6 +272,9 @@ func DaemonSet(m v1alpha2.MondooAuditConfig, isOpenshift bool, image string, cfg
 					// should not be mounted at all.
 					AutomountServiceAccountToken: ptr.To(false),
 					Tolerations:                  tolerations,
+					InitContainers: []corev1.Container{
+						renderNodeInventoryInitContainer("", renderImage),
+					},
 					Containers: []corev1.Container{
 						{
 							Image:     image,
@@ -302,7 +325,7 @@ func DaemonSet(m v1alpha2.MondooAuditConfig, isOpenshift bool, image string, cfg
 										{
 											ConfigMap: &corev1.ConfigMapProjection{
 												LocalObjectReference: corev1.LocalObjectReference{Name: ConfigMapName(m.Name)},
-												Items:                []corev1.KeyToPath{{Key: "inventory", Path: "mondoo/inventory_template.yml"}},
+												Items:                []corev1.KeyToPath{{Key: nodeInventoryConfigMapKey, Path: "mondoo/inventory_template.yml"}},
 											},
 										},
 										{
@@ -362,12 +385,19 @@ func ConfigMap(integrationMRN, clusterUID string, m v1alpha2.MondooAuditConfig) 
 	if err != nil {
 		return nil, err
 	}
+	legacyInv, err := legacyInventoryTemplate(integrationMRN, clusterUID, m)
+	if err != nil {
+		return nil, err
+	}
 	return &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      ConfigMapName(m.Name),
 			Namespace: m.Namespace,
 		},
-		Data: map[string]string{"inventory": inv},
+		Data: map[string]string{
+			nodeInventoryConfigMapKey:       inv,
+			legacyNodeInventoryConfigMapKey: legacyInv,
+		},
 	}, nil
 }
 
@@ -395,7 +425,25 @@ func ConfigMapNameWithNode(prefix, nodeName string) string {
 	return nodeScopedName(prefix, InventoryConfigMapWithNodeBase, nodeName)
 }
 
+// Inventory returns the node scan inventory with nodeInventoryNodeNamePlaceholder where
+// the node name belongs.
 func Inventory(integrationMRN, clusterUID string, m v1alpha2.MondooAuditConfig) (string, error) {
+	return nodeInventory(integrationMRN, clusterUID, m,
+		nodeInventoryNodeNamePlaceholder,
+		fmt.Sprintf("//platformid.api.mondoo.app/runtime/k8s/uid/%s/node/%s", clusterUID, nodeInventoryNodeNamePlaceholder),
+	)
+}
+
+// legacyInventoryTemplate returns the node scan inventory as the cnspec Go template that
+// --inventory-template renders from the NODE_NAME environment variable.
+func legacyInventoryTemplate(integrationMRN, clusterUID string, m v1alpha2.MondooAuditConfig) (string, error) {
+	return nodeInventory(integrationMRN, clusterUID, m,
+		`{{ getenv "NODE_NAME" }}`,
+		fmt.Sprintf(`{{ printf "//platformid.api.mondoo.app/runtime/k8s/uid/%%s/node/%%s" "%s" (getenv "NODE_NAME")}}`, clusterUID),
+	)
+}
+
+func nodeInventory(integrationMRN, clusterUID string, m v1alpha2.MondooAuditConfig, assetName, platformID string) (string, error) {
 	inv := &inventory.Inventory{
 		Metadata: &inventory.ObjectMeta{
 			Name: "mondoo-node-inventory",
@@ -407,12 +455,12 @@ func Inventory(integrationMRN, clusterUID string, m v1alpha2.MondooAuditConfig) 
 			Assets: []*inventory.Asset{
 				{
 					Id:   "host",
-					Name: `{{ getenv "NODE_NAME" }}`,
+					Name: assetName,
 					Connections: []*inventory.Config{
 						{
 							Type:       "filesystem",
 							Host:       "/mnt/host",
-							PlatformId: fmt.Sprintf(`{{ printf "//platformid.api.mondoo.app/runtime/k8s/uid/%%s/node/%%s" "%s" (getenv "NODE_NAME")}}`, clusterUID),
+							PlatformId: platformID,
 						},
 					},
 					Labels: map[string]string{
@@ -447,6 +495,72 @@ func Inventory(integrationMRN, clusterUID string, m v1alpha2.MondooAuditConfig) 
 	}
 
 	return string(invBytes), nil
+}
+
+// renderNodeInventoryInitContainer returns the init container that writes the inventory
+// file of its node. Pass the node name for a CronJob, which is pinned to one node. Pass
+// an empty staticNodeName for a DaemonSet, whose pods read their node name from the
+// downward API when they start.
+func renderNodeInventoryInitContainer(staticNodeName, image string) corev1.Container {
+	// NODE_NAME ends up in the replacement side of the sed expression. That is safe because
+	// a node name is an RFC 1123 subdomain (lowercase alphanumerics, "-" and "."), so it
+	// cannot contain the characters sed treats specially there ("#", "&" and "\").
+	render := fmt.Sprintf("sed \"s#%s#${NODE_NAME}#g\" %s > %s",
+		nodeInventoryNodeNamePlaceholder,
+		shellQuote(nodeInventoryTemplatePath),
+		shellQuote(nodeInventoryRenderedPath),
+	)
+	env := []corev1.EnvVar{{
+		Name: "NODE_NAME",
+		ValueFrom: &corev1.EnvVarSource{
+			FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "spec.nodeName"},
+		},
+	}}
+	if staticNodeName != "" {
+		env[0].ValueFrom = nil
+		env[0].Value = staticNodeName
+	}
+
+	return corev1.Container{
+		Name:            renderNodeInventoryContainerName,
+		Image:           image,
+		ImagePullPolicy: corev1.PullIfNotPresent,
+		Command:         []string{"/bin/sh", "-ec", render},
+		Env:             env,
+		// Set the fields the API server would default. Left empty, the stored object never
+		// equals the desired one, every reconcile counts as an update of the CronJob, and
+		// each such update deletes the completed scan Jobs.
+		TerminationMessagePath:   "/dev/termination-log",
+		TerminationMessagePolicy: corev1.TerminationMessageReadFile,
+		Resources: corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("10m"),
+				corev1.ResourceMemory: resource.MustParse("16Mi"),
+			},
+			Limits: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("50m"),
+				corev1.ResourceMemory: resource.MustParse("64Mi"),
+			},
+		},
+		SecurityContext: &corev1.SecurityContext{
+			AllowPrivilegeEscalation: ptr.To(false),
+			ReadOnlyRootFilesystem:   ptr.To(true),
+			RunAsNonRoot:             ptr.To(true),
+			RunAsUser:                ptr.To(int64(65532)),
+			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+		},
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: "config", ReadOnly: true, MountPath: "/etc/opt/"},
+			{Name: "temp", MountPath: "/tmp"},
+		},
+	}
+}
+
+func shellQuote(arg string) string {
+	if arg == "" {
+		return "''"
+	}
+	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
 }
 
 func NodeScanningLabels(m v1alpha2.MondooAuditConfig) map[string]string {

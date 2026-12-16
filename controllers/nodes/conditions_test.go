@@ -233,3 +233,66 @@ func oomPodList() *corev1.PodList {
 		},
 	}
 }
+
+func TestConditions_RenderInitContainerFailure(t *testing.T) {
+	config := &v1alpha2.MondooAuditConfig{
+		Spec: v1alpha2.MondooAuditConfigSpec{
+			Nodes: v1alpha2.Nodes{Enable: true},
+		},
+	}
+	pod := corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-scan-abc", CreationTimestamp: metav1.Now()},
+		Spec:       corev1.PodSpec{NodeName: "node-1"},
+		Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{{
+			Name:  renderNodeInventoryContainerName,
+			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}},
+		}}},
+	}
+
+	// A DaemonSet counts the pod as scheduled, so degradedStatus is false here.
+	updateNodeConditions(config, false, &corev1.PodList{Items: []corev1.Pod{pod}})
+
+	cond := config.Status.Conditions[0]
+	assert.Equal(t, "Node Scanning is unavailable: init container render-node-inventory failed (ImagePullBackOff)", cond.Message)
+	assert.Equal(t, "NodeScanningUnavailable", cond.Reason)
+	assert.Equal(t, corev1.ConditionTrue, cond.Status)
+	assert.Equal(t, []string{"node-scan-abc"}, cond.AffectedPods)
+
+	// Once the init container starts normally the condition clears.
+	pod.Status.InitContainerStatuses[0].State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}
+	updateNodeConditions(config, false, &corev1.PodList{Items: []corev1.Pod{pod}})
+	assert.Equal(t, corev1.ConditionFalse, config.Status.Conditions[0].Status)
+}
+
+func TestRenderInitFailure(t *testing.T) {
+	status := func(name string, state corev1.ContainerState) *corev1.Pod {
+		return &corev1.Pod{Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{{Name: name, State: state}}}}
+	}
+	waiting := func(reason string) corev1.ContainerState {
+		return corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason}}
+	}
+	terminated := func(code int32, reason string) corev1.ContainerState {
+		return corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: code, Reason: reason}}
+	}
+
+	tests := []struct {
+		name string
+		pod  *corev1.Pod
+		want string
+	}{
+		{"no init container statuses", &corev1.Pod{}, ""},
+		{"waiting with a failure reason", status(renderNodeInventoryContainerName, waiting("ImagePullBackOff")), "ImagePullBackOff"},
+		{"waiting to initialize", status(renderNodeInventoryContainerName, waiting("PodInitializing")), ""},
+		{"creating the container", status(renderNodeInventoryContainerName, waiting("ContainerCreating")), ""},
+		{"running", status(renderNodeInventoryContainerName, corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}), ""},
+		{"completed", status(renderNodeInventoryContainerName, terminated(0, "Completed")), ""},
+		{"terminated with a reason", status(renderNodeInventoryContainerName, terminated(1, "Error")), "Error"},
+		{"terminated without a reason", status(renderNodeInventoryContainerName, terminated(2, "")), "exit code 2"},
+		{"another init container failing", status("other-init", terminated(1, "Error")), ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, renderInitFailure(tt.pod))
+		})
+	}
+}
