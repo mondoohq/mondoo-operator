@@ -263,3 +263,36 @@ func TestConditions_RenderInitContainerFailure(t *testing.T) {
 	updateNodeConditions(config, false, &corev1.PodList{Items: []corev1.Pod{pod}})
 	assert.Equal(t, corev1.ConditionFalse, config.Status.Conditions[0].Status)
 }
+
+func TestRenderInitFailure(t *testing.T) {
+	status := func(name string, state corev1.ContainerState) *corev1.Pod {
+		return &corev1.Pod{Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{{Name: name, State: state}}}}
+	}
+	waiting := func(reason string) corev1.ContainerState {
+		return corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason}}
+	}
+	terminated := func(code int32, reason string) corev1.ContainerState {
+		return corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: code, Reason: reason}}
+	}
+
+	tests := []struct {
+		name string
+		pod  *corev1.Pod
+		want string
+	}{
+		{"no init container statuses", &corev1.Pod{}, ""},
+		{"waiting with a failure reason", status(renderNodeInventoryContainerName, waiting("ImagePullBackOff")), "ImagePullBackOff"},
+		{"waiting to initialize", status(renderNodeInventoryContainerName, waiting("PodInitializing")), ""},
+		{"creating the container", status(renderNodeInventoryContainerName, waiting("ContainerCreating")), ""},
+		{"running", status(renderNodeInventoryContainerName, corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}), ""},
+		{"completed", status(renderNodeInventoryContainerName, terminated(0, "Completed")), ""},
+		{"terminated with a reason", status(renderNodeInventoryContainerName, terminated(1, "Error")), "Error"},
+		{"terminated without a reason", status(renderNodeInventoryContainerName, terminated(2, "")), "exit code 2"},
+		{"another init container failing", status("other-init", terminated(1, "Error")), ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, renderInitFailure(tt.pod))
+		})
+	}
+}

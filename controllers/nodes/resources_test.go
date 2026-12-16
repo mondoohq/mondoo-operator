@@ -1017,3 +1017,22 @@ func TestNodeScanPods_MountPlaceholderInventory(t *testing.T) {
 		assert.Equal(t, []corev1.KeyToPath{{Key: nodeInventoryConfigMapKey, Path: "mondoo/inventory_template.yml"}}, items, name)
 	}
 }
+
+// The API server fills in these fields when they are left empty. An object that leaves
+// them empty never equals what is stored, so every reconcile would update the CronJob
+// and with it delete the completed scan Jobs.
+func TestRenderNodeInventoryInitContainer_SetsServerDefaultedFields(t *testing.T) {
+	for name, c := range map[string]corev1.Container{
+		"cronjob":   renderNodeInventoryInitContainer("node-1", constants.BusyBoxImage),
+		"daemonset": renderNodeInventoryInitContainer("", constants.BusyBoxImage),
+	} {
+		assert.Equal(t, "/dev/termination-log", c.TerminationMessagePath, name)
+		assert.Equal(t, corev1.TerminationMessageReadFile, c.TerminationMessagePolicy, name)
+		assert.NotEmpty(t, c.ImagePullPolicy, name)
+		for _, env := range c.Env {
+			if env.ValueFrom != nil && env.ValueFrom.FieldRef != nil {
+				assert.Equal(t, "v1", env.ValueFrom.FieldRef.APIVersion, name)
+			}
+		}
+	}
+}

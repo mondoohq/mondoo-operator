@@ -497,7 +497,14 @@ func nodeInventory(integrationMRN, clusterUID string, m v1alpha2.MondooAuditConf
 	return string(invBytes), nil
 }
 
-func renderNodeInventoryInitContainer(nodeName, image string) corev1.Container {
+// renderNodeInventoryInitContainer returns the init container that writes the inventory
+// file of its node. Pass the node name for a CronJob, which is pinned to one node. Pass
+// an empty staticNodeName for a DaemonSet, whose pods read their node name from the
+// downward API when they start.
+func renderNodeInventoryInitContainer(staticNodeName, image string) corev1.Container {
+	// NODE_NAME ends up in the replacement side of the sed expression. That is safe because
+	// a node name is an RFC 1123 subdomain (lowercase alphanumerics, "-" and "."), so it
+	// cannot contain the characters sed treats specially there ("#", "&" and "\").
 	render := fmt.Sprintf("sed \"s#%s#${NODE_NAME}#g\" %s > %s",
 		nodeInventoryNodeNamePlaceholder,
 		shellQuote(nodeInventoryTemplatePath),
@@ -506,12 +513,12 @@ func renderNodeInventoryInitContainer(nodeName, image string) corev1.Container {
 	env := []corev1.EnvVar{{
 		Name: "NODE_NAME",
 		ValueFrom: &corev1.EnvVarSource{
-			FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
+			FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "spec.nodeName"},
 		},
 	}}
-	if nodeName != "" {
+	if staticNodeName != "" {
 		env[0].ValueFrom = nil
-		env[0].Value = nodeName
+		env[0].Value = staticNodeName
 	}
 
 	return corev1.Container{
@@ -520,6 +527,11 @@ func renderNodeInventoryInitContainer(nodeName, image string) corev1.Container {
 		ImagePullPolicy: corev1.PullIfNotPresent,
 		Command:         []string{"/bin/sh", "-ec", render},
 		Env:             env,
+		// Set the fields the API server would default. Left empty, the stored object never
+		// equals the desired one, every reconcile counts as an update of the CronJob, and
+		// each such update deletes the completed scan Jobs.
+		TerminationMessagePath:   "/dev/termination-log",
+		TerminationMessagePolicy: corev1.TerminationMessageReadFile,
 		Resources: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{
 				corev1.ResourceCPU:    resource.MustParse("10m"),
