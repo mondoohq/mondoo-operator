@@ -29,11 +29,15 @@ func cacheOptions() cache.Options {
 //   - spec.nodeName, to group node scan Pods per node,
 //   - spec.containers name, image and resources, to read the operator image and
 //     to report the memory limit of an OOM killed scan container,
-//   - status phase, conditions and container statuses, to detect OOM kills.
+//   - status phase, conditions and container statuses, to detect OOM kills,
+//   - the name, waiting reason and termination reason and exit code of each init
+//     container status, to report a node scan Pod whose render-node-inventory
+//     init container cannot start or fails.
 //
-// Init containers and their statuses are intentionally excluded: production
-// controllers do not read them. Integration helpers use a separate uncached
-// client (tests/framework/utils.CreateK8sHelper), so they still receive those fields.
+// Init container specs and the rest of their statuses are intentionally excluded:
+// production controllers do not read them. Integration helpers use a separate
+// uncached client (tests/framework/utils.CreateK8sHelper), so they still receive
+// those fields.
 //
 // Everything else (managed fields, annotations, env vars, volumes, tolerations,
 // affinity, security context) is dropped. Container order and count stay intact
@@ -63,13 +67,42 @@ func transformPod(obj any) (any, error) {
 		}
 	}
 
+	var initStatuses []corev1.ContainerStatus
+	if len(pod.Status.InitContainerStatuses) > 0 {
+		initStatuses = make([]corev1.ContainerStatus, len(pod.Status.InitContainerStatuses))
+		for i, status := range pod.Status.InitContainerStatuses {
+			initStatuses[i] = corev1.ContainerStatus{Name: status.Name, State: initContainerState(status.State)}
+		}
+	}
+
 	pod.Status = corev1.PodStatus{
-		Phase:             pod.Status.Phase,
-		Conditions:        pod.Status.Conditions,
-		ContainerStatuses: statuses,
+		Phase:                 pod.Status.Phase,
+		Conditions:            pod.Status.Conditions,
+		InitContainerStatuses: initStatuses,
+		ContainerStatuses:     statuses,
 	}
 
 	return pod, nil
+}
+
+// initContainerState keeps the parts of an init container state that tell whether the
+// container is failing. The free-text messages are dropped: an image pull error repeats
+// the whole image reference and registry response, and nothing reads it.
+func initContainerState(state corev1.ContainerState) corev1.ContainerState {
+	out := corev1.ContainerState{}
+	if state.Waiting != nil {
+		out.Waiting = &corev1.ContainerStateWaiting{Reason: state.Waiting.Reason}
+	}
+	if state.Running != nil {
+		out.Running = &corev1.ContainerStateRunning{}
+	}
+	if state.Terminated != nil {
+		out.Terminated = &corev1.ContainerStateTerminated{
+			ExitCode: state.Terminated.ExitCode,
+			Reason:   state.Terminated.Reason,
+		}
+	}
+	return out
 }
 
 // transformNode drops the Node fields that no controller reads. The operator

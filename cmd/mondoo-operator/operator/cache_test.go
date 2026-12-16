@@ -166,3 +166,60 @@ func TestCacheOptions(t *testing.T) {
 		assert.NotNil(t, byObject.Transform, "missing transform for %T", obj)
 	}
 }
+
+func TestTransformPod_KeepsInitContainerFailureState(t *testing.T) {
+	pod := &corev1.Pod{
+		Spec: corev1.PodSpec{
+			InitContainers: []corev1.Container{{Name: "render-node-inventory", Image: "busybox"}},
+			Containers:     []corev1.Container{{Name: "cnspec"}},
+		},
+		Status: corev1.PodStatus{
+			InitContainerStatuses: []corev1.ContainerStatus{
+				{
+					Name:    "render-node-inventory",
+					Image:   "busybox",
+					ImageID: "sha256:unused",
+					State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
+						Reason:  "ImagePullBackOff",
+						Message: "Back-off pulling image \"busybox\"",
+					}},
+				},
+				{
+					Name: "other-init",
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+						ExitCode:    2,
+						Reason:      "Error",
+						Message:     "unused",
+						ContainerID: "containerd://unused",
+					}},
+				},
+				{
+					Name:  "running-init",
+					State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Now()}},
+				},
+			},
+		},
+	}
+
+	out, err := transformPod(pod)
+	require.NoError(t, err)
+	got := out.(*corev1.Pod)
+
+	// The node scanning condition reads the init container name and why it is failing.
+	require.Len(t, got.Status.InitContainerStatuses, 3)
+	assert.Equal(t, corev1.ContainerStatus{
+		Name:  "render-node-inventory",
+		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}},
+	}, got.Status.InitContainerStatuses[0])
+	assert.Equal(t, corev1.ContainerStatus{
+		Name:  "other-init",
+		State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 2, Reason: "Error"}},
+	}, got.Status.InitContainerStatuses[1])
+	assert.Equal(t, corev1.ContainerStatus{
+		Name:  "running-init",
+		State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+	}, got.Status.InitContainerStatuses[2])
+
+	// The init container spec is still dropped.
+	assert.Empty(t, got.Spec.InitContainers)
+}
