@@ -31,6 +31,11 @@ var remoteUnmappedSpecFields = map[string]string{ //nolint:gosec // G101: keys a
 	"scanner.serviceAccountName":                 "local: the service account exists in the cluster",
 	"scanner.initContainerImagePullPolicy":       "local: tied to the local image override",
 	"scanner.privateRegistriesPullSecretRef":     "deprecated: privateRegistriesPullSecretRefs replaces it",
+	"nodes.nodeSelector":                         "local: node scheduling follows the labels and taints of this cluster",
+	"nodes.affinity":                             "local: node scheduling follows the labels and taints of this cluster",
+	"nodes.tolerations":                          "local: node scheduling follows the labels and taints of this cluster",
+	"nodes.scannerSets":                          "local: scanner sets split the node scanner over node groups of this cluster",
+	"containers.runtimeCache":                    "local: runtime cache scanning reads the image caches of this cluster's nodes",
 	"kubernetesResources.containerImageScanning": "deprecated: containers.enable replaces it",
 	"admission":                                  "deprecated: ignored since v12.1.0",
 }
