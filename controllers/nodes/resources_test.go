@@ -302,7 +302,7 @@ func TestDaemonSetForScannerSetAppliesSchedulingOverrides(t *testing.T) {
 		Env:               []corev1.EnvVar{{Name: "SHARED", Value: "set"}, {Name: "SET_ONLY", Value: "true"}},
 	}
 
-	ds := DaemonSetForScannerSet(*mac, false, "cnspec:test", v1alpha2.MondooOperatorConfig{}, nil, set)
+	ds := DaemonSetForScannerSet(*mac, false, "cnspec:test", constants.BusyBoxImage, v1alpha2.MondooOperatorConfig{}, nil, set)
 
 	assert.Equal(t, DaemonSetNameForScannerSet(mac.Name, set.Name), ds.Name)
 	assert.Equal(t, set.Name, ds.Labels["scanner_set"])
@@ -329,7 +329,7 @@ func TestDaemonSetForScannerSetInheritsTopLevelFields(t *testing.T) {
 	mac.Spec.Nodes.PriorityClassName = "shared-priority"
 	mac.Spec.Nodes.Env = []corev1.EnvVar{{Name: "SHARED", Value: "true"}}
 
-	ds := DaemonSetForScannerSet(*mac, false, "cnspec:test", v1alpha2.MondooOperatorConfig{}, nil, v1alpha2.NodeScannerSet{Name: "workers"})
+	ds := DaemonSetForScannerSet(*mac, false, "cnspec:test", constants.BusyBoxImage, v1alpha2.MondooOperatorConfig{}, nil, v1alpha2.NodeScannerSet{Name: "workers"})
 
 	assert.Equal(t, map[string]string{"pool": "shared"}, ds.Spec.Template.Spec.NodeSelector)
 	assert.Equal(t, mac.Spec.Nodes.Tolerations, ds.Spec.Template.Spec.Tolerations)
