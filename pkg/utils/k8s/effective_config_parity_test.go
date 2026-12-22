@@ -22,17 +22,18 @@ import (
 // configuration does not set. Every other spec field must be reachable from the
 // remote config, so a new field without a remote mapping fails TestRemoteConfigParity.
 var remoteUnmappedSpecFields = map[string]string{ //nolint:gosec // G101: keys are spec field paths, not credentials
-	"mondooCredsSecretRef":                       "local: bootstraps the connection to Mondoo",
-	"mondooTokenSecretRef":                       "local: bootstraps the connection to Mondoo",
-	"consoleIntegration":                         "local: bootstraps the connection to Mondoo",
-	"remoteManaged":                              "local: decides whether the remote config applies at all",
-	"scheduleGuard":                              "local: the minimum scan interval guard is a cluster-side safety net",
-	"scanner.image":                              "local: image overrides and mirrors are per cluster",
-	"scanner.serviceAccountName":                 "local: the service account exists in the cluster",
-	"scanner.initContainerImagePullPolicy":       "local: tied to the local image override",
-	"scanner.privateRegistriesPullSecretRef":     "deprecated: privateRegistriesPullSecretRefs replaces it",
-	"kubernetesResources.containerImageScanning": "deprecated: containers.enable replaces it",
-	"admission":                                  "deprecated: ignored since v12.1.0",
+	"mondooCredsSecretRef":                          "local: bootstraps the connection to Mondoo",
+	"mondooTokenSecretRef":                          "local: bootstraps the connection to Mondoo",
+	"consoleIntegration":                            "local: bootstraps the connection to Mondoo",
+	"remoteManaged":                                 "local: decides whether the remote config applies at all",
+	"scheduleGuard":                                 "local: the minimum scan interval guard is a cluster-side safety net",
+	"scanner.image":                                 "local: image overrides and mirrors are per cluster",
+	"scanner.serviceAccountName":                    "local: the service account exists in the cluster",
+	"scanner.initContainerImagePullPolicy":          "local: tied to the local image override",
+	"scanner.privateRegistriesPullSecretRef":        "deprecated: privateRegistriesPullSecretRefs replaces it",
+	"kubernetesResources.containerImageScanning":    "deprecated: containers.enable replaces it",
+	"kubernetesResources.externalClusters.oidcAuth": "local: the OIDC refresh-token credentials live in the cluster",
+	"admission":                                     "deprecated: ignored since v12.1.0",
 }
 
 func TestRemoteConfigParity(t *testing.T) {

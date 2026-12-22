@@ -22,4 +22,8 @@ const (
 
 	// BusyBox image used for lightweight init helpers.
 	BusyBoxImage = "docker.io/library/busybox:1.36"
+
+	// Curl image used by lightweight auth init containers
+	// https://github.com/curl/curl-container
+	CurlImage = "curlimages/curl:8.17.0"
 )
