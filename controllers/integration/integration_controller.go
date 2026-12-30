@@ -108,7 +108,7 @@ func (r *IntegrationReconciler) processMondooAuditConfig(m v1alpha2.MondooAuditC
 		return err
 	}
 
-	integrationMrn, err := k8s.GetIntegrationMrnFromSecret(*secret)
+	integrationMrn, err := k8s.GetIntegrationMrn(m, *secret)
 	if err != nil {
 		return err
 	}

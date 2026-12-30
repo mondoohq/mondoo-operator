@@ -366,7 +366,8 @@ func durationToString(d metav1.Duration) string {
 
 // ProvisionIntegrationFromServiceAccount creates the console integration using an existing
 // service account as the provisioner credential. This is the entry point for the autoCreate
-// path when the creds Secret already exists but has no integration MRN yet.
+// path when the creds Secret already exists but has no integration MRN yet. It returns the
+// MRN of the integration.
 func ProvisionIntegrationFromServiceAccount(
 	ctx context.Context,
 	kubeClient client.Client,
@@ -379,7 +380,7 @@ func ProvisionIntegrationFromServiceAccount(
 	httpsProxy *string,
 	noProxy *string,
 	log logr.Logger,
-) error {
+) (string, error) {
 	cred := &provisionerCredential{sa: sa, raw: saRaw}
 	return provisionConsoleIntegration(ctx, kubeClient, mondooClientBuilder, m, cred, serviceAccountSecret, httpProxy, httpsProxy, noProxy, log)
 }
@@ -389,6 +390,7 @@ func ProvisionIntegrationFromServiceAccount(
 // runtime service account with the integration's own registration token and persists it to
 // the creds Secret — marked as operator-managed so it can be cleaned up on deletion. The
 // provisioner credential is persisted to a companion Secret for those lifecycle operations.
+// It returns the MRN of the integration.
 func provisionConsoleIntegration(
 	ctx context.Context,
 	kubeClient client.Client,
@@ -400,20 +402,20 @@ func provisionConsoleIntegration(
 	httpsProxy *string,
 	noProxy *string,
 	log logr.Logger,
-) error {
+) (string, error) {
 	clusterUID, err := k8s.GetClusterUID(ctx, kubeClient, log)
 	if err != nil {
-		return fmt.Errorf("failed to determine cluster UID for integration provisioning: %w", err)
+		return "", fmt.Errorf("failed to determine cluster UID for integration provisioning: %w", err)
 	}
 
 	scopeMrn, err := integrationScopeMrn(m, cred)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	provisionerToken, err := GenerateTokenFromServiceAccount(cred.sa, log)
 	if err != nil {
-		return fmt.Errorf("unable to generate token from provisioner credential: %w", err)
+		return "", fmt.Errorf("unable to generate token from provisioner credential: %w", err)
 	}
 
 	provisionerClient, err := mondooClientBuilder(mondooclient.MondooClientOptions{
@@ -424,7 +426,7 @@ func provisionConsoleIntegration(
 		NoProxy:     noProxy,
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	// Persist the provisioner credential before doing anything with it: a retry after a
@@ -462,11 +464,11 @@ func provisionConsoleIntegration(
 	})
 	if err != nil {
 		if common.IsForbidden(err) {
-			return fmt.Errorf(
+			return "", fmt.Errorf(
 				"the provided credential is not allowed to manage integrations in %s; "+
 					"use a credential with the deployment-manager (or editor) role, or set .spec.consoleIntegration.autoCreate=false: %w", scopeMrn, err)
 		}
-		return fmt.Errorf("failed to look up existing console integrations: %w", err)
+		return "", fmt.Errorf("failed to look up existing console integrations: %w", err)
 	}
 
 	var integrationMrn, integrationToken string
@@ -486,14 +488,14 @@ func provisionConsoleIntegration(
 		})
 		if err != nil {
 			if common.IsForbidden(err) {
-				return fmt.Errorf(
+				return "", fmt.Errorf(
 					"the provided credential is not allowed to create integrations in %s; "+
 						"use a credential with the deployment-manager (or editor) role, or set .spec.consoleIntegration.autoCreate=false: %w", scopeMrn, err)
 			}
-			return fmt.Errorf("failed to create console integration: %w", err)
+			return "", fmt.Errorf("failed to create console integration: %w", err)
 		}
 		if resp.Integration == nil || resp.Integration.Mrn == "" || resp.Integration.Token == "" {
-			return fmt.Errorf("console integration creation returned an incomplete response")
+			return "", fmt.Errorf("console integration creation returned an incomplete response")
 		}
 		integrationMrn = resp.Integration.Mrn
 		integrationToken = resp.Integration.Token
@@ -505,10 +507,10 @@ func provisionConsoleIntegration(
 			LongLivedToken: false,
 		})
 		if err != nil {
-			return fmt.Errorf("failed to get token for existing console integration %s: %w", integrationMrn, err)
+			return "", fmt.Errorf("failed to get token for existing console integration %s: %w", integrationMrn, err)
 		}
 		if tokenResp.Token == "" {
-			return fmt.Errorf("getting a token for existing console integration %s returned an empty token", integrationMrn)
+			return "", fmt.Errorf("getting a token for existing console integration %s returned an empty token", integrationMrn)
 		}
 		integrationToken = tokenResp.Token
 		log.Info("re-attaching to existing Mondoo console integration", "integrationMRN", integrationMrn)
@@ -517,7 +519,7 @@ func provisionConsoleIntegration(
 		for _, i := range list.Integrations {
 			mrns = append(mrns, i.Mrn)
 		}
-		return fmt.Errorf(
+		return "", fmt.Errorf(
 			"found %d console integrations for this MondooAuditConfig (%s); delete the duplicates in the Mondoo console and retry",
 			len(list.Integrations), strings.Join(mrns, ", "))
 	}
@@ -533,7 +535,7 @@ func provisionConsoleIntegration(
 		NoProxy:     noProxy,
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	registerResp, err := registerClient.IntegrationRegister(ctx, &mondooclient.IntegrationRegisterInput{
@@ -541,15 +543,15 @@ func provisionConsoleIntegration(
 		Token: integrationToken,
 	})
 	if err != nil {
-		return fmt.Errorf("failed to register with console integration %s: %w", integrationMrn, err)
+		return "", fmt.Errorf("failed to register with console integration %s: %w", integrationMrn, err)
 	}
 	if registerResp.Creds == nil {
-		return fmt.Errorf("registering with console integration %s returned no credentials", integrationMrn)
+		return "", fmt.Errorf("registering with console integration %s returned no credentials", integrationMrn)
 	}
 
 	credsBytes, err := json.Marshal(*registerResp.Creds) //nolint:gosec
 	if err != nil {
-		return fmt.Errorf("failed to marshal service account creds from IntegrationRegister(): %w", err)
+		return "", fmt.Errorf("failed to marshal service account creds from IntegrationRegister(): %w", err)
 	}
 
 	// CreateOrUpdate (instead of create-if-not-exists) so leftovers from a partially failed
@@ -568,7 +570,7 @@ func provisionConsoleIntegration(
 		}
 		return nil
 	}); err != nil {
-		return fmt.Errorf("error while trying to save Mondoo service account into secret: %w", err)
+		return "", fmt.Errorf("error while trying to save Mondoo service account into secret: %w", err)
 	}
 
 	log.Info("saved Mondoo service account for console integration",
@@ -579,5 +581,5 @@ func provisionConsoleIntegration(
 	// means we'll just retry on the regularly scheduled interval via the integration controller
 	_ = performInitialCheckIn(ctx, mondooClientBuilder, integrationMrn, *registerResp.Creds, httpProxy, httpsProxy, noProxy, log)
 
-	return nil
+	return integrationMrn, nil
 }

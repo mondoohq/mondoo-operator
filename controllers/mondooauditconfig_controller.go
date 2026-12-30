@@ -732,7 +732,9 @@ func (r *MondooAuditConfigReconciler) autoCreateIntegration(ctx context.Context,
 	}
 
 	log.Info("auto-creating console integration from existing service account")
-	if err := mondoo.ProvisionIntegrationFromServiceAccount(
+	// Take the MRN from provisioning rather than from the creds Secret: whoever owns that
+	// Secret may already have overwritten it again.
+	integrationMRN, err := mondoo.ProvisionIntegrationFromServiceAccount(
 		ctx,
 		r.Client,
 		r.MondooClientBuilder,
@@ -744,15 +746,10 @@ func (r *MondooAuditConfigReconciler) autoCreateIntegration(ctx context.Context,
 		cfg.Spec.HttpsProxy,
 		cfg.Spec.NoProxy,
 		log,
-	); err != nil {
+	)
+	if err != nil {
 		return err
 	}
-
-	// Re-read the creds secret to get the integration MRN written by provisioning.
-	if err := r.Get(ctx, client.ObjectKeyFromObject(secret), secret); err != nil {
-		return fmt.Errorf("failed to re-read creds secret after auto-create: %w", err)
-	}
-	integrationMRN := string(secret.Data[constants.MondooCredsSecretIntegrationMRNKey])
 	auditConfig.Status.IntegrationMRN = integrationMRN
 	if err := r.Status().Update(ctx, auditConfig); err != nil {
 		return fmt.Errorf("failed to record integration MRN in status after auto-create: %w", err)

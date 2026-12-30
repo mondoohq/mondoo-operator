@@ -234,6 +234,53 @@ func (s *IntegrationCheckInSuite) TestMissingIntegrationMRN() {
 	mockCtrl.Finish()
 }
 
+func (s *IntegrationCheckInSuite) TestIntegrationMRNFromStatus() {
+	// Arrange: the creds Secret lost the MRN, e.g. because the tool owning it overwrote it
+	mondooAuditConfig := testMondooAuditConfig()
+	mondooAuditConfig.Status.IntegrationMRN = testIntegrationMRN
+
+	credsSecret := testMondooCredsSecret()
+	delete(credsSecret.Data, constants.MondooCredsSecretIntegrationMRNKey)
+
+	existingObjects := []client.Object{
+		credsSecret,
+		mondooAuditConfig,
+	}
+
+	mockCtrl := gomock.NewController(s.T())
+
+	mClient := mockmondoo.NewMockMondooClient(mockCtrl)
+	mClient.EXPECT().IntegrationCheckIn(gomock.Any(), &mondooclient.IntegrationCheckInInput{
+		Mrn: testIntegrationMRN,
+	}).Times(1).Return(&mondooclient.IntegrationCheckInOutput{
+		Mrn:                testIntegrationMRN,
+		ConfigurationMatch: true,
+	}, nil)
+	mClient.EXPECT().IntegrationConfigure(gomock.Any(), gomock.Any()).Times(1).Return(&mondooclient.IntegrationConfigureOutput{}, nil)
+
+	testMondooClientBuilder := func(mondooclient.MondooClientOptions) (mondooclient.MondooClient, error) {
+		return mClient, nil
+	}
+
+	fakeClient := fake.NewClientBuilder().
+		WithStatusSubresource(existingObjects...).
+		WithObjects(existingObjects...).
+		Build()
+
+	r := &IntegrationReconciler{
+		Client:              fakeClient,
+		MondooClientBuilder: testMondooClientBuilder,
+	}
+
+	// Act
+	err := r.processMondooAuditConfig(*mondooAuditConfig)
+
+	// Assert
+	s.NoError(err)
+	assertConditionExists(s.T(), fakeClient, corev1.ConditionFalse, "Mondoo integration is working")
+	mockCtrl.Finish()
+}
+
 func (s *IntegrationCheckInSuite) TestBadServiceAccountData() {
 	// Arrange
 	mondooAuditConfig := testMondooAuditConfig()

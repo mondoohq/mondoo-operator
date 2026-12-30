@@ -31,6 +31,7 @@ import (
 
 	"go.mondoo.com/mondoo-operator/api/v1alpha2"
 	"go.mondoo.com/mondoo-operator/controllers/container_image"
+	"go.mondoo.com/mondoo-operator/controllers/integration"
 	"go.mondoo.com/mondoo-operator/controllers/k8s_scan"
 	"go.mondoo.com/mondoo-operator/controllers/nodes"
 	"go.mondoo.com/mondoo-operator/controllers/status"
@@ -794,6 +795,149 @@ func TestTokenRegistration(t *testing.T) {
 
 				test.verify(t, fakeClient)
 			}
+		})
+	}
+}
+
+// The creds Secret of an auto-created integration is often owned by Helm, a GitOps tool or
+// Terraform, which writes its own content back and thereby drops the integration MRN the
+// operator stored there. The operator has to keep checking in for that integration.
+func TestAutoCreatedIntegrationWithOverwrittenCredsSecret(t *testing.T) {
+	utilruntime.Must(v1alpha2.AddToScheme(scheme.Scheme))
+
+	testIntegrationTokenData = credentials.MondooToken(t, testIntegrationMRN)
+	testMondooServiceAccount.PrivateKey = credentials.MondooServiceAccount(t)
+	ownedCreds, err := json.Marshal(testMondooServiceAccount) //nolint:gosec
+	require.NoError(t, err)
+	registeredSA := *testMondooServiceAccount
+	registeredSA.Mrn += "-registered"
+
+	tests := []struct {
+		name string
+		// overwriteDuringAutoCreate overwrites the Secret before provisioning has returned
+		overwriteDuringAutoCreate bool
+		// recreateAuditConfig loses the status, as deleting and re-applying the object does
+		recreateAuditConfig bool
+	}{
+		{name: "overwritten after auto-create"},
+		{name: "overwritten and MondooAuditConfig recreated", recreateAuditConfig: true},
+		{name: "overwritten while auto-create is still running", overwriteDuringAutoCreate: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			mockCtrl := gomock.NewController(t)
+			defer mockCtrl.Finish()
+			mClient := mockmondoo.NewMockMondooClient(mockCtrl)
+			builder := func(mondooclient.MondooClientOptions) (mondooclient.MondooClient, error) {
+				return mClient, nil
+			}
+
+			auditConfig := testMondooAuditConfig()
+			credsSecret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: testMondooCredsSecretName, Namespace: testNamespace},
+				Data:       map[string][]byte{"config": ownedCreds},
+			}
+			kubeClient := fake.NewClientBuilder().
+				WithStatusSubresource(auditConfig).
+				WithObjects(auditConfig, credsSecret, testKubeSystemNamespace()).
+				Build()
+			overwriteCredsSecret := func() {
+				secret := &corev1.Secret{}
+				require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(credsSecret), secret))
+				secret.Data = map[string][]byte{"config": ownedCreds}
+				require.NoError(t, kubeClient.Update(ctx, secret))
+			}
+
+			checkIns := 0
+			mClient.EXPECT().IntegrationCheckIn(gomock.Any(), gomock.Any()).AnyTimes().DoAndReturn(
+				func(_ context.Context, in *mondooclient.IntegrationCheckInInput) (*mondooclient.IntegrationCheckInOutput, error) {
+					assert.Equal(t, testIntegrationMRN, in.Mrn)
+					checkIns++
+					if checkIns == 1 && test.overwriteDuringAutoCreate {
+						overwriteCredsSecret()
+					}
+					return &mondooclient.IntegrationCheckInOutput{ConfigurationMatch: true}, nil
+				})
+			mClient.EXPECT().IntegrationConfigure(gomock.Any(), gomock.Any()).AnyTimes().
+				Return(&mondooclient.IntegrationConfigureOutput{}, nil)
+			reports := 0
+			mClient.EXPECT().IntegrationReportStatus(gomock.Any(), gomock.Any()).AnyTimes().DoAndReturn(
+				func(_ context.Context, in *mondooclient.ReportStatusRequest) error {
+					assert.Equal(t, testIntegrationMRN, in.Mrn)
+					reports++
+					return nil
+				})
+
+			// auto-create: exactly one integration is ever created
+			mClient.EXPECT().IntegrationList(gomock.Any(), gomock.Any()).Times(1).
+				Return(&mondooclient.IntegrationListOutput{}, nil)
+			mClient.EXPECT().IntegrationCreate(gomock.Any(), gomock.Any()).Times(1).Return(&mondooclient.IntegrationCreateOutput{
+				Integration: &mondooclient.Integration{Mrn: testIntegrationMRN, Token: testIntegrationTokenData},
+			}, nil)
+			registrations := 1
+			if test.recreateAuditConfig {
+				// without status the operator looks its integration up and re-attaches to it
+				registrations = 2
+				mClient.EXPECT().IntegrationList(gomock.Any(), gomock.Any()).Times(1).Return(&mondooclient.IntegrationListOutput{
+					Integrations: []mondooclient.Integration{{Mrn: testIntegrationMRN}},
+				}, nil)
+				mClient.EXPECT().IntegrationGetToken(gomock.Any(), gomock.Any()).Times(1).
+					Return(&mondooclient.IntegrationGetTokenOutput{Token: testIntegrationTokenData}, nil)
+			}
+			mClient.EXPECT().IntegrationRegister(gomock.Any(), gomock.Any()).Times(registrations).
+				Return(&mondooclient.IntegrationRegisterOutput{Mrn: testIntegrationMRN, Creds: &registeredSA}, nil)
+
+			reconciler := &MondooAuditConfigReconciler{Client: kubeClient, MondooClientBuilder: builder}
+			reconcileOnce := func() {
+				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(auditConfig)})
+				require.NoError(t, err)
+			}
+			restartOperator := func() {
+				reconciler.StatusReporter = status.NewStatusReporter(kubeClient, builder, k8sVersion, mondoofake.NewNoOpContainerImageResolver())
+			}
+
+			restartOperator()
+			reconcileOnce()
+			overwriteCredsSecret()
+
+			if test.recreateAuditConfig {
+				recreated := &v1alpha2.MondooAuditConfig{}
+				require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(auditConfig), recreated))
+				recreated.Status = v1alpha2.MondooAuditConfigStatus{}
+				require.NoError(t, kubeClient.Status().Update(ctx, recreated))
+				reconcileOnce()
+				overwriteCredsSecret()
+			}
+
+			// e.g. the operator was updated on a cluster that is already in this state
+			restartOperator()
+			reports, checkIns = 0, 0
+			reconcileOnce()
+			reconcileOnce()
+			assert.NotZero(t, reports, "the status is still reported")
+
+			// one pass of the check-in loop
+			loopCtx, cancel := context.WithTimeout(ctx, time.Second)
+			defer cancel()
+			require.NoError(t, (&integration.IntegrationReconciler{
+				Client:              kubeClient,
+				MondooClientBuilder: builder,
+				Interval:            time.Hour,
+			}).Start(loopCtx))
+			assert.Equal(t, 1, checkIns, "the integration is still checked in")
+
+			updated := &v1alpha2.MondooAuditConfig{}
+			require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(auditConfig), updated))
+			assert.Equal(t, testIntegrationMRN, updated.Status.IntegrationMRN)
+			degraded := mondoo.FindMondooAuditConditions(updated.Status.Conditions, v1alpha2.MondooIntegrationDegraded)
+			require.NotNil(t, degraded)
+			assert.Equal(t, corev1.ConditionFalse, degraded.Status, degraded.Message)
+
+			secret := &corev1.Secret{}
+			require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(credsSecret), secret))
+			assert.Equal(t, map[string][]byte{"config": ownedCreds}, secret.Data, "the operator does not fight the owner of the Secret")
 		})
 	}
 }

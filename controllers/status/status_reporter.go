@@ -60,7 +60,7 @@ func (r *StatusReporter) Report(ctx context.Context, m v1alpha2.MondooAuditConfi
 		return err
 	}
 
-	integrationMrn, err := k8s.GetIntegrationMrnFromSecret(*secret)
+	integrationMrn, err := k8s.GetIntegrationMrn(m, *secret)
 	if err != nil {
 		return err
 	}

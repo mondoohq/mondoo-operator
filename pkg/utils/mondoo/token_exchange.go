@@ -42,7 +42,8 @@ func CreateServiceAccountFromToken(ctx context.Context, kubeClient client.Client
 			log.Error(err, "unsupported credential in token Secret")
 			return err
 		}
-		return provisionConsoleIntegration(ctx, kubeClient, mondooClientBuilder, auditConfig, cred, serviceAccountSecret, httpProxy, httpsProxy, noProxy, log)
+		_, err := provisionConsoleIntegration(ctx, kubeClient, mondooClientBuilder, auditConfig, cred, serviceAccountSecret, httpProxy, httpsProxy, noProxy, log)
+		return err
 	}
 
 	jwtString := strings.TrimSpace(tokenSecretData)
@@ -96,7 +97,8 @@ func CreateServiceAccountFromToken(ctx context.Context, kubeClient client.Client
 			// A provisioner service account persisted by an earlier (partially failed)
 			// provisioning attempt is reused instead of exchanging the token again.
 			if cred, ok := loadPersistedProvisionerCredential(ctx, kubeClient, serviceAccountSecret); ok {
-				return provisionConsoleIntegration(ctx, kubeClient, mondooClientBuilder, auditConfig, cred, serviceAccountSecret, httpProxy, httpsProxy, noProxy, log)
+				_, err := provisionConsoleIntegration(ctx, kubeClient, mondooClientBuilder, auditConfig, cred, serviceAccountSecret, httpProxy, httpsProxy, noProxy, log)
+				return err
 			}
 
 			// Exchange the token for a provisioner service account. The roles embedded in the
@@ -115,7 +117,8 @@ func CreateServiceAccountFromToken(ctx context.Context, kubeClient client.Client
 				log.Error(err, "failed to parse provisioner service account")
 				return err
 			}
-			return provisionConsoleIntegration(ctx, kubeClient, mondooClientBuilder, auditConfig, cred, serviceAccountSecret, httpProxy, httpsProxy, noProxy, log)
+			_, err = provisionConsoleIntegration(ctx, kubeClient, mondooClientBuilder, auditConfig, cred, serviceAccountSecret, httpProxy, httpsProxy, noProxy, log)
+			return err
 		}
 
 		// Do an integration-style registration to associate the generated

@@ -18,8 +18,9 @@ import (
 )
 
 // TryGetIntegrationMrnForAuditConfig tries to get the integration-mrn for a MondooAuditConfig. If ConsoleIntegration is disabled, no
-// integration-mrn is returned but also no error. If the secret does not exist yet or is missing the integrationmrn key
-// (token exchange has not completed), an empty string is returned without error so the operator can continue reconciling.
+// integration-mrn is returned but also no error. If the secret does not exist yet, or neither the secret nor the status
+// holds an MRN (token exchange has not completed), an empty string is returned without error so the operator can
+// continue reconciling.
 func TryGetIntegrationMrnForAuditConfig(ctx context.Context, kubeClient client.Client, auditConfig v1alpha2.MondooAuditConfig) (string, error) {
 	if !auditConfig.ConsoleIntegrationActive() {
 		return "", nil
@@ -33,11 +34,18 @@ func TryGetIntegrationMrnForAuditConfig(ctx context.Context, kubeClient client.C
 		return "", err
 	}
 
-	mrn, ok := secret.Data[constants.MondooCredsSecretIntegrationMRNKey]
-	if !ok {
-		return "", nil
+	return integrationMrn(auditConfig, *secret), nil
+}
+
+// integrationMrn returns the integration MRN from the creds Secret, or the one recorded in
+// status if the Secret holds none. The creds Secret may be owned by another tool (Helm,
+// GitOps, Terraform, ...) which writes its own content back and thereby drops the key the
+// operator added.
+func integrationMrn(auditConfig v1alpha2.MondooAuditConfig, secret corev1.Secret) string {
+	if mrn := secret.Data[constants.MondooCredsSecretIntegrationMRNKey]; len(mrn) > 0 {
+		return string(mrn)
 	}
-	return string(mrn), nil
+	return auditConfig.Status.IntegrationMRN
 }
 
 // GetIntegrationSecretForAuditConfig retrieves the MondooCredsSecretRef for the give MondooAuditConfig.
@@ -55,14 +63,16 @@ func GetIntegrationSecretForAuditConfig(ctx context.Context, kubeClient client.C
 	return serviceAccountSecret, nil
 }
 
-func GetIntegrationMrnFromSecret(secret corev1.Secret) (string, error) {
-	integrationMrn, ok := secret.Data[constants.MondooCredsSecretIntegrationMRNKey]
-	if !ok {
+// GetIntegrationMrn returns the integration MRN of the MondooAuditConfig, taken from its creds
+// Secret or else from its status, and an error if neither holds one.
+func GetIntegrationMrn(auditConfig v1alpha2.MondooAuditConfig, secret corev1.Secret) (string, error) {
+	mrn := integrationMrn(auditConfig, secret)
+	if mrn == "" {
 		err := fmt.Errorf("creds Secret %s/%s missing %s key with integration MRN data",
 			secret.Namespace, secret.Name, constants.MondooCredsSecretIntegrationMRNKey)
 		return "", err
 	}
-	return string(integrationMrn), nil
+	return mrn, nil
 }
 
 func GetServiceAccountFromSecret(secret corev1.Secret) (*mondooclient.ServiceAccountCredentials, error) {
