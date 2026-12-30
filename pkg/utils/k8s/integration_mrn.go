@@ -68,7 +68,7 @@ func GetIntegrationSecretForAuditConfig(ctx context.Context, kubeClient client.C
 func GetIntegrationMrn(auditConfig v1alpha2.MondooAuditConfig, secret corev1.Secret) (string, error) {
 	mrn := integrationMrn(auditConfig, secret)
 	if mrn == "" {
-		err := fmt.Errorf("creds Secret %s/%s missing %s key with integration MRN data",
+		err := fmt.Errorf("creds Secret %s/%s missing %s key with integration MRN data, and the MondooAuditConfig status holds no integration MRN",
 			secret.Namespace, secret.Name, constants.MondooCredsSecretIntegrationMRNKey)
 		return "", err
 	}
