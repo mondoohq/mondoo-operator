@@ -67,6 +67,7 @@ func TestEffectiveSpec_FullMapping(t *testing.T) {
 		"scanCacheTtl": "24h",
 		"k8sActiveDeadline": 3600,
 		"containersActiveDeadline": 7200,
+		"nodesActiveDeadline": 1800,
 		"jobOverrides": {"ttlSecondsAfterFinished": 600, "annotations": {"app": "mondoo"}, "labels": {"team": "sec"}},
 		"assetAnnotations": {"env": "prod"},
 		"spaceId": "space-123",
@@ -105,6 +106,8 @@ func TestEffectiveSpec_FullMapping(t *testing.T) {
 	assert.Equal(t, metav1.Duration{Duration: 3600 * time.Second}, *result.KubernetesResources.ActiveDeadline)
 	require.NotNil(t, result.Containers.ActiveDeadline)
 	assert.Equal(t, metav1.Duration{Duration: 7200 * time.Second}, *result.Containers.ActiveDeadline)
+	require.NotNil(t, result.Nodes.ActiveDeadline)
+	assert.Equal(t, metav1.Duration{Duration: 1800 * time.Second}, *result.Nodes.ActiveDeadline)
 	require.NotNil(t, result.JobOverrides.TTLSecondsAfterFinished)
 	assert.Equal(t, int32(600), *result.JobOverrides.TTLSecondsAfterFinished)
 	assert.Equal(t, map[string]string{"app": "mondoo"}, result.JobOverrides.Annotations)
@@ -394,6 +397,7 @@ func TestEffectiveSpec_PartialConfig(t *testing.T) {
 	assert.Nil(t, result.Containers.ScanCache)
 	assert.Nil(t, result.KubernetesResources.ActiveDeadline)
 	assert.Nil(t, result.Containers.ActiveDeadline)
+	assert.Nil(t, result.Nodes.ActiveDeadline)
 	assert.Empty(t, result.Annotations)
 	assert.Empty(t, result.SpaceID)
 	assert.Empty(t, result.Scanner.Env)

@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"go.mondoo.com/mondoo-operator/api/v1alpha2"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,7 +17,7 @@ import (
 
 func TestConditions_Disabled(t *testing.T) {
 	config := &v1alpha2.MondooAuditConfig{}
-	updateNodeConditions(config, true, &corev1.PodList{})
+	updateNodeConditions(config, true, &corev1.PodList{}, nil)
 
 	cond := config.Status.Conditions[0]
 	assert.Equal(t, "Node Scanning is disabled", cond.Message)
@@ -31,7 +32,7 @@ func TestConditions_Available(t *testing.T) {
 			Nodes: v1alpha2.Nodes{Enable: true},
 		},
 	}
-	updateNodeConditions(config, false, &corev1.PodList{})
+	updateNodeConditions(config, false, &corev1.PodList{}, nil)
 
 	cond := config.Status.Conditions[0]
 	assert.Equal(t, "Node Scanning is available", cond.Message)
@@ -46,7 +47,7 @@ func TestConditions_Degraded(t *testing.T) {
 			Nodes: v1alpha2.Nodes{Enable: true},
 		},
 	}
-	updateNodeConditions(config, true, &corev1.PodList{})
+	updateNodeConditions(config, true, &corev1.PodList{}, nil)
 
 	cond := config.Status.Conditions[0]
 	assert.Equal(t, "Node Scanning is unavailable", cond.Message)
@@ -64,7 +65,7 @@ func TestConditions_OOM(t *testing.T) {
 
 	podList := oomPodList()
 	pod := podList.Items[0]
-	updateNodeConditions(config, true, podList)
+	updateNodeConditions(config, true, podList, nil)
 
 	cond := config.Status.Conditions[0]
 	assert.Equal(t, oomMessage, cond.Message)
@@ -93,7 +94,7 @@ func TestConditions_OOM_MultiplePods(t *testing.T) {
 			pod,
 		},
 	}
-	updateNodeConditions(config, true, podList)
+	updateNodeConditions(config, true, podList, nil)
 
 	cond := config.Status.Conditions[0]
 	assert.Equal(t, oomMessage, cond.Message)
@@ -133,7 +134,7 @@ func TestConditions_OOM_MultipleNodes(t *testing.T) {
 			},
 		},
 	}
-	updateNodeConditions(config, true, podList)
+	updateNodeConditions(config, true, podList, nil)
 
 	cond := config.Status.Conditions[0]
 	assert.Equal(t, oomMessage, cond.Message)
@@ -153,7 +154,7 @@ func TestConditions_OOM_Unavailable(t *testing.T) {
 
 	podList := oomPodList()
 	pod := podList.Items[0]
-	updateNodeConditions(config, true, podList)
+	updateNodeConditions(config, true, podList, nil)
 
 	cond := config.Status.Conditions[0]
 	assert.Equal(t, oomMessage, cond.Message)
@@ -163,7 +164,7 @@ func TestConditions_OOM_Unavailable(t *testing.T) {
 	assert.Equal(t, pod.Spec.Containers[0].Resources.Limits.Memory().String(), cond.MemoryLimit)
 	assert.Equal(t, []string{pod.Name}, cond.AffectedPods)
 
-	updateNodeConditions(config, true, &corev1.PodList{})
+	updateNodeConditions(config, true, &corev1.PodList{}, nil)
 
 	// Verify nothing changed
 	cond = config.Status.Conditions[0]
@@ -181,7 +182,7 @@ func TestConditions_OOM_Available(t *testing.T) {
 			Nodes: v1alpha2.Nodes{Enable: true},
 		},
 	}
-	updateNodeConditions(config, true, oomPodList())
+	updateNodeConditions(config, true, oomPodList(), nil)
 
 	cond := config.Status.Conditions[0]
 	assert.Equal(t, oomMessage, cond.Message)
@@ -189,7 +190,7 @@ func TestConditions_OOM_Available(t *testing.T) {
 	assert.Equal(t, corev1.ConditionTrue, cond.Status)
 	assert.Equal(t, v1alpha2.NodeScanningDegraded, cond.Type)
 
-	updateNodeConditions(config, false, &corev1.PodList{})
+	updateNodeConditions(config, false, &corev1.PodList{}, nil)
 
 	cond = config.Status.Conditions[0]
 	assert.Equal(t, "Node Scanning is available", cond.Message)
@@ -197,6 +198,62 @@ func TestConditions_OOM_Available(t *testing.T) {
 	assert.Equal(t, corev1.ConditionFalse, cond.Status)
 	assert.Equal(t, v1alpha2.NodeScanningDegraded, cond.Type)
 	assert.Empty(t, cond.AffectedPods)
+}
+
+func TestConditions_ActiveDeadline(t *testing.T) {
+	config := &v1alpha2.MondooAuditConfig{
+		Spec: v1alpha2.MondooAuditConfigSpec{
+			Nodes: v1alpha2.Nodes{Enable: true},
+		},
+	}
+	updateNodeConditions(config, true, &corev1.PodList{}, []string{"node01"})
+
+	cond := config.Status.Conditions[0]
+	assert.Equal(t, "NodeScanningUnavailable", cond.Reason)
+	assert.Equal(t, corev1.ConditionTrue, cond.Status)
+	assert.Equal(t, v1alpha2.NodeScanningDegraded, cond.Type)
+	assert.Contains(t, cond.Message, "activeDeadline")
+	assert.Contains(t, cond.Message, "node01")
+}
+
+func TestJobExceededActiveDeadline(t *testing.T) {
+	tests := []struct {
+		name       string
+		conditions []batchv1.JobCondition
+		want       bool
+	}{
+		{
+			name: "failed because of the deadline",
+			conditions: []batchv1.JobCondition{{
+				Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "DeadlineExceeded",
+			}},
+			want: true,
+		},
+		{
+			name: "failed for another reason",
+			conditions: []batchv1.JobCondition{{
+				Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded",
+			}},
+		},
+		{
+			name: "failed condition not true",
+			conditions: []batchv1.JobCondition{{
+				Type: batchv1.JobFailed, Status: corev1.ConditionFalse, Reason: "DeadlineExceeded",
+			}},
+		},
+		{
+			name: "succeeded",
+			conditions: []batchv1.JobCondition{{
+				Type: batchv1.JobComplete, Status: corev1.ConditionTrue,
+			}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			job := batchv1.Job{Status: batchv1.JobStatus{Conditions: tt.conditions}}
+			assert.Equal(t, tt.want, jobExceededActiveDeadline(job))
+		})
+	}
 }
 
 func oomPodList() *corev1.PodList {
@@ -250,7 +307,7 @@ func TestConditions_RenderInitContainerFailure(t *testing.T) {
 	}
 
 	// A DaemonSet counts the pod as scheduled, so degradedStatus is false here.
-	updateNodeConditions(config, false, &corev1.PodList{Items: []corev1.Pod{pod}})
+	updateNodeConditions(config, false, &corev1.PodList{Items: []corev1.Pod{pod}}, nil)
 
 	cond := config.Status.Conditions[0]
 	assert.Equal(t, "Node Scanning is unavailable: init container render-node-inventory failed (ImagePullBackOff)", cond.Message)
@@ -260,7 +317,7 @@ func TestConditions_RenderInitContainerFailure(t *testing.T) {
 
 	// Once the init container starts normally the condition clears.
 	pod.Status.InitContainerStatuses[0].State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}
-	updateNodeConditions(config, false, &corev1.PodList{Items: []corev1.Pod{pod}})
+	updateNodeConditions(config, false, &corev1.PodList{Items: []corev1.Pod{pod}}, nil)
 	assert.Equal(t, corev1.ConditionFalse, config.Status.Conditions[0].Status)
 }
 

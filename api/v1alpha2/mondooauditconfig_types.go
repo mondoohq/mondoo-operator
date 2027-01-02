@@ -694,6 +694,7 @@ type NodeScanProfile struct {
 }
 
 // +kubebuilder:validation:XValidation:rule="!has(self.profiles) || size(self.profiles) == 0 || !has(self.style) || self.style == 'cronjob'",message="spec.nodes.profiles is supported for style cronjob only"
+// +kubebuilder:validation:XValidation:rule="!has(self.activeDeadline) || !has(self.style) || self.style == 'cronjob'",message="spec.nodes.activeDeadline is supported for style cronjob only"
 type Nodes struct {
 	Enable    bool                        `json:"enable,omitempty"`
 	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
@@ -715,6 +716,14 @@ type Nodes struct {
 	// A zero value preserves the existing behavior. Only applicable for CronJob style.
 	// +optional
 	ScheduleSpread metav1.Duration `json:"scheduleSpread,omitempty"`
+	// ActiveDeadline sets a time limit for the node scan Job. If the scan does not complete
+	// within this duration, the Job is terminated and later runs are no longer skipped by
+	// ConcurrencyPolicy: Forbid. When ScheduleSpread is set, the spread is added to the
+	// deadline so the startup delay does not use up the scan's time. Specified as a Go
+	// duration string (e.g. "30m", "1h"). No default — if unset, the Job runs until
+	// completion or failure. Only applicable for CronJob style.
+	// +optional
+	ActiveDeadline *metav1.Duration `json:"activeDeadline,omitempty"`
 	// IntervalTimer is the interval (in minutes) for the node scanning. The default is "60". Only applicable for Deployment
 	// style.
 	// +kubebuilder:default=60

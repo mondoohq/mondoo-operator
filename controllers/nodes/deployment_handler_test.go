@@ -880,6 +880,93 @@ func (s *DeploymentHandlerSuite) TestReconcile_CronJob_NodeScanningStatus() {
 	s.Equal("all", d.Mondoo.Status.Scans[0].Target)
 }
 
+func (s *DeploymentHandlerSuite) TestReconcile_CronJob_ActiveDeadline() {
+	s.seedNodes()
+	s.auditConfig.Spec.Nodes.ActiveDeadline = &metav1.Duration{Duration: 30 * time.Minute}
+	d := s.createDeploymentHandler()
+	s.NoError(d.KubeClient.Create(s.ctx, &s.auditConfig))
+
+	_, err := d.Reconcile(s.ctx)
+	s.NoError(err)
+
+	cronJobs := &batchv1.CronJobList{}
+	s.NoError(d.KubeClient.List(s.ctx, cronJobs, &client.ListOptions{
+		Namespace:     s.auditConfig.Namespace,
+		LabelSelector: labels.SelectorFromSet(NodeScanningLabels(s.auditConfig)),
+	}))
+	s.Require().Len(cronJobs.Items, 2)
+	for _, cronJob := range cronJobs.Items {
+		s.Require().NotNil(cronJob.Spec.JobTemplate.Spec.ActiveDeadlineSeconds)
+		s.Equal(int64(1800), *cronJob.Spec.JobTemplate.Spec.ActiveDeadlineSeconds)
+	}
+
+	node01CronJob := cronJobForNode(s.T(), cronJobs.Items, s.auditConfig.Name, "node01")
+	now := metav1.NewTime(time.Now().Truncate(time.Second))
+	node01CronJob.Status.LastScheduleTime = &now
+	s.NoError(d.KubeClient.Status().Update(s.ctx, &node01CronJob))
+
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "node01-deadline-job",
+			Namespace: s.auditConfig.Namespace,
+			Labels:    NodeScanningLabels(s.auditConfig),
+		},
+		Spec: batchv1.JobSpec{
+			Template: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{NodeName: "node01"},
+			},
+		},
+	}
+	s.NoError(d.KubeClient.Create(s.ctx, job))
+	job.Status.Conditions = []batchv1.JobCondition{{
+		Type:    batchv1.JobFailed,
+		Status:  corev1.ConditionTrue,
+		Reason:  "DeadlineExceeded",
+		Message: "Job was active longer than specified deadline",
+	}}
+	s.NoError(d.KubeClient.Status().Update(s.ctx, job))
+
+	_, err = d.Reconcile(s.ctx)
+	s.NoError(err)
+
+	s.Require().NotEmpty(d.Mondoo.Status.Conditions)
+	condition := d.Mondoo.Status.Conditions[0]
+	s.Equal(corev1.ConditionTrue, condition.Status)
+	s.Equal("NodeScanningUnavailable", condition.Reason)
+	s.Contains(condition.Message, "activeDeadline")
+	s.Contains(condition.Message, "node01")
+
+	s.Require().Len(d.Mondoo.Status.Scans, 2)
+	s.Equal("node01", d.Mondoo.Status.Scans[0].Target)
+	s.Equal(v1alpha2.MondooAuditConfigScanPhaseFailed, d.Mondoo.Status.Scans[0].Phase)
+	s.Equal(deadlineExceededScanMessage, d.Mondoo.Status.Scans[0].Message)
+	s.Equal("node02", d.Mondoo.Status.Scans[1].Target)
+	s.Equal(v1alpha2.MondooAuditConfigScanPhasePending, d.Mondoo.Status.Scans[1].Phase)
+
+	// A later successful run clears both the condition and the status message.
+	node01CronJob.Status.LastSuccessfulTime = &now
+	s.NoError(d.KubeClient.Status().Update(s.ctx, &node01CronJob))
+	_, err = d.Reconcile(s.ctx)
+	s.NoError(err)
+
+	condition = d.Mondoo.Status.Conditions[0]
+	s.Equal(corev1.ConditionFalse, condition.Status)
+	s.Equal("NodeScanningAvailable", condition.Reason)
+	s.Equal(v1alpha2.MondooAuditConfigScanPhaseSucceeded, d.Mondoo.Status.Scans[0].Phase)
+	s.NotEqual(deadlineExceededScanMessage, d.Mondoo.Status.Scans[0].Message)
+}
+
+func cronJobForNode(t *testing.T, cronJobs []batchv1.CronJob, configName, nodeName string) batchv1.CronJob {
+	t.Helper()
+	for _, cronJob := range cronJobs {
+		if cronJob.Name == CronJobName(configName, nodeName) {
+			return cronJob
+		}
+	}
+	t.Fatalf("cronjob for node %s not found", nodeName)
+	return batchv1.CronJob{}
+}
+
 func (s *DeploymentHandlerSuite) TestUpdateDaemonSetScanStatus() {
 	tests := []struct {
 		name        string

@@ -103,6 +103,10 @@ func mapRemoteConfig(cfg *mondooclient.K8sIntegrationConfig, uid types.UID, warn
 		d := metav1.Duration{Duration: time.Duration(cfg.ContainersActiveDeadline) * time.Second}
 		spec.Containers.ActiveDeadline = &d
 	}
+	if cfg.NodesActiveDeadline > 0 {
+		d := metav1.Duration{Duration: time.Duration(cfg.NodesActiveDeadline) * time.Second}
+		spec.Nodes.ActiveDeadline = &d
+	}
 
 	spec.JobOverrides = mapJobOverrides(cfg.JobOverrides)
 	spec.KubernetesResources.JobOverrides = mapJobOverrides(cfg.ScannerJobOverrides)

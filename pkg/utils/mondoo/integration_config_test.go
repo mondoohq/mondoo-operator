@@ -49,7 +49,8 @@ func TestParseK8sIntegrationConfig_FullConfig(t *testing.T) {
 		"scanCacheEnabled": true,
 		"scanCacheTtl": "24h",
 		"k8sActiveDeadline": 3600,
-		"containersActiveDeadline": 7200
+		"containersActiveDeadline": 7200,
+		"nodesActiveDeadline": 1800
 	}`
 
 	cfg, err := ParseK8sIntegrationConfig([]byte(raw))
@@ -88,6 +89,7 @@ func TestParseK8sIntegrationConfig_FullConfig(t *testing.T) {
 	assert.Equal(t, "24h", cfg.ScanCacheTTL)
 	assert.Equal(t, mondooclient.ProtoInt64(3600), cfg.K8sActiveDeadline)
 	assert.Equal(t, mondooclient.ProtoInt64(7200), cfg.ContainersActiveDeadline)
+	assert.Equal(t, mondooclient.ProtoInt64(1800), cfg.NodesActiveDeadline)
 }
 
 func TestParseK8sIntegrationConfig_MinimalConfig(t *testing.T) {
@@ -104,6 +106,7 @@ func TestParseK8sIntegrationConfig_RemoteShape(t *testing.T) {
 	raw := `{
 		"k8sActiveDeadline": "3600",
 		"containersActiveDeadline": "7200",
+		"nodesActiveDeadline": "1800",
 		"scannerJobOverrides": {"tolerations": [{"key": "k", "operator": "Exists", "tolerationSeconds": "300"}]},
 		"externalClusters": [{"name": "remote", "server": "https://remote:6443", "vault": {"addr": "https://vault:8200", "vaultNamespace": "team"}}]
 	}`
@@ -111,6 +114,7 @@ func TestParseK8sIntegrationConfig_RemoteShape(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, mondooclient.ProtoInt64(3600), cfg.K8sActiveDeadline)
 	assert.Equal(t, mondooclient.ProtoInt64(7200), cfg.ContainersActiveDeadline)
+	assert.Equal(t, mondooclient.ProtoInt64(1800), cfg.NodesActiveDeadline)
 	require.Len(t, cfg.ScannerJobOverrides.Tolerations, 1)
 	require.NotNil(t, cfg.ScannerJobOverrides.Tolerations[0].TolerationSeconds)
 	assert.Equal(t, mondooclient.ProtoInt64(300), *cfg.ScannerJobOverrides.Tolerations[0].TolerationSeconds)

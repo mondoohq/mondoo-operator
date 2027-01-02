@@ -174,6 +174,38 @@ func TestResources(t *testing.T) {
 	}
 }
 
+func TestCronJob_ActiveDeadline(t *testing.T) {
+	m := testMondooAuditConfig()
+	m.Spec.Nodes.ActiveDeadline = &metav1.Duration{Duration: 30 * time.Minute}
+	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "test-node"}}
+	cfg := v1alpha2.MondooOperatorConfig{}
+
+	cj := CronJob("test-image:latest", constants.BusyBoxImage, node, m, false, cfg)
+	require.NotNil(t, cj.Spec.JobTemplate.Spec.ActiveDeadlineSeconds)
+	assert.Equal(t, int64(1800), *cj.Spec.JobTemplate.Spec.ActiveDeadlineSeconds)
+}
+
+func TestCronJob_ActiveDeadline_Unset(t *testing.T) {
+	m := testMondooAuditConfig()
+	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "test-node"}}
+	cfg := v1alpha2.MondooOperatorConfig{}
+
+	cj := CronJob("test-image:latest", constants.BusyBoxImage, node, m, false, cfg)
+	assert.Nil(t, cj.Spec.JobTemplate.Spec.ActiveDeadlineSeconds)
+}
+
+func TestCronJob_ActiveDeadline_AddsScheduleSpread(t *testing.T) {
+	m := testMondooAuditConfig()
+	m.Spec.Nodes.ActiveDeadline = &metav1.Duration{Duration: 30 * time.Minute}
+	m.Spec.Nodes.ScheduleSpread = metav1.Duration{Duration: 10 * time.Minute}
+	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "test-node"}}
+	cfg := v1alpha2.MondooOperatorConfig{}
+
+	cj := CronJob("test-image:latest", constants.BusyBoxImage, node, m, false, cfg)
+	require.NotNil(t, cj.Spec.JobTemplate.Spec.ActiveDeadlineSeconds)
+	assert.Equal(t, int64(2400), *cj.Spec.JobTemplate.Spec.ActiveDeadlineSeconds)
+}
+
 func TestCronJob_HasReportTypeNone(t *testing.T) {
 	m := testMondooAuditConfig()
 	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "test-node"}}
