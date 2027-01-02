@@ -123,6 +123,7 @@ type K8sIntegrationConfig struct {
 
 	K8sActiveDeadline        ProtoInt64 `json:"k8sActiveDeadline,omitempty"`
 	ContainersActiveDeadline ProtoInt64 `json:"containersActiveDeadline,omitempty"`
+	NodesActiveDeadline      ProtoInt64 `json:"nodesActiveDeadline,omitempty"`
 
 	JobOverrides           *K8sJobOverridesConfig `json:"jobOverrides,omitempty"`
 	ScannerJobOverrides    *K8sJobOverridesConfig `json:"scannerJobOverrides,omitempty"`

@@ -1183,6 +1183,27 @@ Keep `scheduleSpread` shorter than the cron interval. With
 `ConcurrencyPolicy: Forbid`, a delayed scan that is still running when the
 next cron trigger fires can cause that run to be skipped.
 
+Node scan Jobs can be bounded with `activeDeadline`. If a scan does not finish
+within the duration, Kubernetes terminates its Job so the next scheduled run is
+not skipped by `ConcurrencyPolicy: Forbid`:
+
+```yaml
+spec:
+  nodes:
+    enable: true
+    style: cronjob
+    schedule: "0 */3 * * *"
+    scheduleSpread: 30m
+    activeDeadline: 2h
+```
+
+`activeDeadline` is a Go duration string and has no default. When
+`scheduleSpread` is set, the operator adds the spread to the Job's deadline so
+the startup delay does not use up the scan's own time. The setting applies only
+to the `cronjob` style. A scan stopped by the deadline sets the
+`NodeScanningDegraded` condition and reports the reason in
+`status.scans[].message`.
+
 You can adjust the schedule for the following components:
 - Kubernetes Resources Scanning
 - Container Image Scanning
@@ -1727,6 +1748,8 @@ spec:
     enable: true
     # Optional: spread node CronJob startup within this window
     scheduleSpread: 30m
+    # Optional: terminate a node scan Job that runs longer than this (cronjob style)
+    activeDeadline: 2h
     resources:
       limits:
         cpu: 200m

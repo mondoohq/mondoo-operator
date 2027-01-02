@@ -91,6 +91,7 @@ func CronJob(image, renderImage string, node corev1.Node, m *v1alpha2.MondooAudi
 		cmd,
 		nodeScanStartDelay(node.Name, m.Spec.Nodes.ScheduleSpread.Duration),
 	)
+	activeDeadline := nodeScanActiveDeadline(m.Spec.Nodes)
 
 	cj := &batchv1.CronJob{
 		ObjectMeta: metav1.ObjectMeta{
@@ -116,7 +117,8 @@ func CronJob(image, renderImage string, node corev1.Node, m *v1alpha2.MondooAudi
 				},
 				Spec: batchv1.JobSpec{
 					// Allow one retry for node scanning (transient issues possible)
-					BackoffLimit: ptr.To(int32(1)),
+					BackoffLimit:          ptr.To(int32(1)),
+					ActiveDeadlineSeconds: activeDeadline,
 					Template: corev1.PodTemplateSpec{
 						ObjectMeta: metav1.ObjectMeta{
 							Labels: ls,
@@ -221,6 +223,20 @@ func CronJob(image, renderImage string, node corev1.Node, m *v1alpha2.MondooAudi
 	k8s.ApplyJobOverrides(cj, k8s.MergeJobOverrides(m.Spec.JobOverrides, m.Spec.Nodes.JobOverrides))
 
 	return cj
+}
+
+// nodeScanActiveDeadline returns the Job activeDeadlineSeconds for a node scan. The
+// schedule spread delays the scan start inside the Job, so the spread is added to the
+// configured deadline to keep the delay from using up the scan's time.
+func nodeScanActiveDeadline(nodes v1alpha2.Nodes) *int64 {
+	if nodes.ActiveDeadline == nil {
+		return nil
+	}
+	seconds := int64(nodes.ActiveDeadline.Seconds())
+	if spread := nodes.ScheduleSpread.Duration; spread > 0 {
+		seconds += int64(spread.Seconds())
+	}
+	return &seconds
 }
 
 // DaemonSet creates a DaemonSet for node scanning

@@ -204,8 +204,9 @@ func (n *DeploymentHandler) syncCronJob(ctx context.Context) error {
 		return err
 	}
 
-	// Get Pods for this CronJob
+	// Get Pods and Jobs for these CronJobs
 	pods := &corev1.PodList{}
+	jobs := &batchv1.JobList{}
 	if len(cronJobs) > 0 {
 		opts := &client.ListOptions{
 			Namespace:     n.Mondoo.Namespace,
@@ -216,10 +217,15 @@ func (n *DeploymentHandler) syncCronJob(ctx context.Context) error {
 			n.log().Error(err, "Failed to list Pods for Node Scanning")
 			return err
 		}
+		if err := n.KubeClient.List(ctx, jobs, opts); err != nil {
+			n.log().Error(err, "Failed to list Jobs for Node Scanning")
+			return err
+		}
 	}
 
-	updateNodeConditions(n.Mondoo, !k8s.AreCronJobsSuccessful(cronJobs), pods)
-	n.updateCronJobScanStatuses(cronJobs, nodes.Items)
+	deadlineExceededNodes := nodesStoppedByActiveDeadline(*n.Mondoo, cronJobs, jobs.Items, nodes.Items)
+	updateNodeConditions(n.Mondoo, !k8s.AreCronJobsSuccessful(cronJobs), pods, deadlineExceededNodes)
+	n.updateCronJobScanStatuses(cronJobs, nodes.Items, deadlineExceededNodes)
 
 	// Clean up any leftover GC CronJobs from previous versions
 	gcCronJob := &batchv1.CronJob{
@@ -342,7 +348,7 @@ func (n *DeploymentHandler) syncDaemonSet(ctx context.Context) error {
 		return err
 	}
 
-	updateNodeConditions(n.Mondoo, ds.Status.CurrentNumberScheduled < ds.Status.DesiredNumberScheduled, pods)
+	updateNodeConditions(n.Mondoo, ds.Status.CurrentNumberScheduled < ds.Status.DesiredNumberScheduled, pods, nil)
 	n.updateDaemonSetScanStatus(*ds)
 
 	// Clean up any leftover GC CronJobs from previous versions
@@ -522,7 +528,7 @@ func (n *DeploymentHandler) down(ctx context.Context) error {
 	}
 
 	// Update any remnant conditions
-	updateNodeConditions(n.Mondoo, false, &corev1.PodList{})
+	updateNodeConditions(n.Mondoo, false, &corev1.PodList{}, nil)
 	mondoo.ReplaceScanStatuses(
 		n.Mondoo,
 		v1alpha2.MondooAuditConfigScanTypeNodes,
@@ -532,10 +538,16 @@ func (n *DeploymentHandler) down(ctx context.Context) error {
 	return nil
 }
 
-func (n *DeploymentHandler) updateCronJobScanStatuses(cronJobs []batchv1.CronJob, nodes []corev1.Node) {
+const deadlineExceededScanMessage = "Last scheduled scan exceeded activeDeadline and was terminated"
+
+func (n *DeploymentHandler) updateCronJobScanStatuses(cronJobs []batchv1.CronJob, nodes []corev1.Node, deadlineExceededNodes []string) {
 	cronJobsByName := make(map[string]batchv1.CronJob, len(cronJobs))
 	for _, cronJob := range cronJobs {
 		cronJobsByName[cronJob.Name] = cronJob
+	}
+	deadlineExceeded := make(map[string]bool, len(deadlineExceededNodes))
+	for _, nodeName := range deadlineExceededNodes {
+		deadlineExceeded[nodeName] = true
 	}
 
 	nodeNames := make([]string, 0, len(nodes))
@@ -557,10 +569,61 @@ func (n *DeploymentHandler) updateCronJobScanStatuses(cronJobs []batchv1.CronJob
 			})
 			continue
 		}
-		statuses = append(statuses, mondoo.ScanStatusFromCronJob(v1alpha2.MondooAuditConfigScanTypeNodes, nodeName, cronJob))
+		status := mondoo.ScanStatusFromCronJob(v1alpha2.MondooAuditConfigScanTypeNodes, nodeName, cronJob)
+		if deadlineExceeded[nodeName] && status.Phase == v1alpha2.MondooAuditConfigScanPhaseFailed {
+			status.Message = deadlineExceededScanMessage
+		}
+		statuses = append(statuses, status)
 	}
 
 	mondoo.ReplaceScanStatuses(n.Mondoo, v1alpha2.MondooAuditConfigScanTypeNodes, statuses...)
+}
+
+// nodesStoppedByActiveDeadline returns the sorted node names whose latest scan Job was
+// stopped by activeDeadlineSeconds and whose CronJob still reports the latest run as failed.
+func nodesStoppedByActiveDeadline(config v1alpha2.MondooAuditConfig, cronJobs []batchv1.CronJob, jobs []batchv1.Job, nodes []corev1.Node) []string {
+	cronJobsByName := make(map[string]batchv1.CronJob, len(cronJobs))
+	for _, cronJob := range cronJobs {
+		cronJobsByName[cronJob.Name] = cronJob
+	}
+
+	latestJobsByNode := make(map[string]batchv1.Job, len(nodes))
+	for _, job := range jobs {
+		nodeName := job.Spec.Template.Spec.NodeName
+		if nodeName == "" {
+			continue
+		}
+		latest, ok := latestJobsByNode[nodeName]
+		if !ok || jobIsNewer(job, latest) {
+			latestJobsByNode[nodeName] = job
+		}
+	}
+
+	var stopped []string
+	for _, node := range nodes {
+		cronJob, ok := cronJobsByName[CronJobName(config.Name, node.Name)]
+		if !ok {
+			continue
+		}
+		job, ok := latestJobsByNode[node.Name]
+		if !ok || !jobExceededActiveDeadline(job) {
+			continue
+		}
+		status := mondoo.ScanStatusFromCronJob(v1alpha2.MondooAuditConfigScanTypeNodes, node.Name, cronJob)
+		if status.Phase != v1alpha2.MondooAuditConfigScanPhaseFailed {
+			continue
+		}
+		stopped = append(stopped, node.Name)
+	}
+	sort.Strings(stopped)
+	return stopped
+}
+
+func jobIsNewer(candidate, current batchv1.Job) bool {
+	if !candidate.CreationTimestamp.Time.Equal(current.CreationTimestamp.Time) {
+		return candidate.CreationTimestamp.Time.After(current.CreationTimestamp.Time)
+	}
+	return candidate.Name > current.Name
 }
 
 func (n *DeploymentHandler) updateDaemonSetScanStatus(ds appsv1.DaemonSet) {

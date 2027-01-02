@@ -5,17 +5,19 @@ package nodes
 
 import (
 	"fmt"
+	"strings"
 
 	"go.mondoo.com/mondoo-operator/api/v1alpha2"
 	"go.mondoo.com/mondoo-operator/pkg/utils/k8s"
 	"go.mondoo.com/mondoo-operator/pkg/utils/mondoo"
+	batchv1 "k8s.io/api/batch/v1"
 
 	corev1 "k8s.io/api/core/v1"
 )
 
 const oomMessage = "Node Scanning is unavailable due to OOM"
 
-func updateNodeConditions(config *v1alpha2.MondooAuditConfig, degradedStatus bool, pods *corev1.PodList) {
+func updateNodeConditions(config *v1alpha2.MondooAuditConfig, degradedStatus bool, pods *corev1.PodList, deadlineExceededNodes []string) {
 	msg := "Node Scanning is available"
 	reason := "NodeScanningAvailable"
 	status := corev1.ConditionFalse
@@ -83,6 +85,15 @@ func updateNodeConditions(config *v1alpha2.MondooAuditConfig, degradedStatus boo
 		}
 	}
 
+	// A node scan Job stopped by activeDeadline makes the node unschedulable for later runs
+	// while ConcurrencyPolicy is Forbid. Report why the scan degraded instead of only naming
+	// it unavailable.
+	if len(affectedPods) == 0 && config.Spec.Nodes.Enable && len(deadlineExceededNodes) > 0 {
+		msg = fmt.Sprintf("Node Scanning is unavailable: activeDeadline exceeded on %s", strings.Join(deadlineExceededNodes, ", "))
+		reason = "NodeScanningUnavailable"
+		status = corev1.ConditionTrue
+	}
+
 	config.Status.Conditions = mondoo.SetMondooAuditCondition(
 		config.Status.Conditions, v1alpha2.NodeScanningDegraded, status, reason, msg, updateCheck, affectedPods, memoryLimit)
 }
@@ -105,4 +116,17 @@ func renderInitFailure(pod *corev1.Pod) string {
 		}
 	}
 	return ""
+}
+
+// jobExceededActiveDeadline reports whether Kubernetes stopped a Job because it was active
+// longer than activeDeadlineSeconds.
+func jobExceededActiveDeadline(job batchv1.Job) bool {
+	for _, condition := range job.Status.Conditions {
+		if condition.Type == batchv1.JobFailed &&
+			condition.Status == corev1.ConditionTrue &&
+			condition.Reason == "DeadlineExceeded" {
+			return true
+		}
+	}
+	return false
 }

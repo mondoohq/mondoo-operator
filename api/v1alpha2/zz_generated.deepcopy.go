@@ -871,6 +871,11 @@ func (in *Nodes) DeepCopyInto(out *Nodes) {
 		}
 	}
 	out.ScheduleSpread = in.ScheduleSpread
+	if in.ActiveDeadline != nil {
+		in, out := &in.ActiveDeadline, &out.ActiveDeadline
+		*out = new(v1.Duration)
+		**out = **in
+	}
 	if in.LabelSelector != nil {
 		in, out := &in.LabelSelector, &out.LabelSelector
 		*out = new(v1.LabelSelector)
