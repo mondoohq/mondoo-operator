@@ -303,6 +303,31 @@ The operator exports standard controller-runtime metrics including:
 - Work queue depth and latency
 - Controller error counts
 
+It also exports metrics for `MondooAuditConfig` scan and condition state:
+
+| Metric | Type | Labels | Description |
+|---|---|---|---|
+| `mondoo_audit_configs` | gauge | | Number of Mondoo audit configs |
+| `mondoo_scan_last_successful_timestamp_seconds` | gauge | `namespace`, `audit_config`, `type`, `target` | Unix timestamp of the last successful scan. The series is absent until a scan has succeeded at least once. |
+| `mondoo_scan_last_schedule_timestamp_seconds` | gauge | `namespace`, `audit_config`, `type`, `target` | Unix timestamp of the last scan schedule. The series is absent until a scan has been scheduled. |
+| `mondoo_scan_phase` | gauge | `namespace`, `audit_config`, `type`, `target`, `phase` | `1` for the current phase (`Pending`, `Running`, `Succeeded`, `Failed`, or `Disabled`). Series for other phases are absent. |
+| `mondoo_audit_config_condition` | gauge | `namespace`, `audit_config`, `condition`, `status` | `1` for the current status (`True`, `False`, or `Unknown`) of a condition. Series for other statuses are absent. |
+
+The values come from `status.scans` and `status.conditions` of every `MondooAuditConfig`
+and are refreshed every 10 seconds. When a target (for example a removed node or external
+cluster) or an audit config disappears, its series are removed. The `target` label has one
+value per scanned node for node scanning, so the number of series grows with the cluster
+size.
+
+For example, alert when a target of a scan type has not succeeded for 24 hours:
+
+```promql
+(time() - max by (namespace, audit_config, type) (mondoo_scan_last_successful_timestamp_seconds)) > 24 * 3600
+```
+
+A target that has never succeeded has no timestamp series. Use `mondoo_scan_phase` or
+`absent()` to cover that case.
+
 ## How Configuration Flows to Components
 
 The following table shows which `MondooOperatorConfig` settings affect which components:
